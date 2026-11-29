@@ -93,3 +93,15 @@ def test_scheduled_task_inspector():
     res = execute_scheduled_task_inspector()
     assert res["status"] == "success"
     assert "total_tasks_audited" in res
+
+
+def test_service_watchdog_non_windows_returns_unknown(monkeypatch):
+    """Verify service watchdog reports unknown (never simulated healthy) on non-Windows."""
+    import platform
+    from sysadmin_telemetry.tools.service_watchdog import execute_service_watchdog
+
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    res = execute_service_watchdog(service_names=["EventLog", "Spooler"])
+    assert res["status"] == "unknown"
+    assert res["healthy_count"] == 0
+    assert all(s["state"] == "UNSUPPORTED_PLATFORM" and s["running"] is False for s in res["services"])
