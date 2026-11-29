@@ -21,9 +21,9 @@ def create_directory_junction(link_path: str, target_path: str) -> Dict[str, Any
 
     is_win = platform.system().lower() == "windows"
     if is_win:
-        cmd = f'cmd.exe /c mklink /J "{abs_link}" "{abs_target}"'
+        cmd = ["cmd.exe", "/c", "mklink", "/J", abs_link, abs_target]
         try:
-            res = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=10)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
             success = res.returncode == 0 and os.path.exists(abs_link)
             return {
                 "status": "success" if success else "failed",

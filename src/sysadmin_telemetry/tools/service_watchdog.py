@@ -91,7 +91,7 @@ def execute_service_watchdog(
         if is_win:
             info = query_windows_service(s_name)
         else:
-            info = {"name": s_name, "running": True, "state": "SIMULATED_ACTIVE"}
+            info = {"name": s_name, "running": False, "state": "UNSUPPORTED_PLATFORM"}
 
         service_results.append(info)
 
@@ -100,9 +100,10 @@ def execute_service_watchdog(
             restart_results.append(recovery)
 
     all_healthy = all(s.get("running", False) for s in service_results)
+    overall_status = "unknown" if not is_win else ("healthy" if all_healthy else "degraded")
 
     return {
-        "status": "healthy" if all_healthy else "degraded",
+        "status": overall_status,
         "platform": platform.system(),
         "total_monitored": len(target_services),
         "healthy_count": sum(1 for s in service_results if s.get("running")),
