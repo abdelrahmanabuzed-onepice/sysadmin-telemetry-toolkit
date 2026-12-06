@@ -1,21 +1,47 @@
 """Environment diagnostic collector for system parameters, runtime versions, and sanitized configs."""
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
 import platform
+import re
 import socket
 import sys
 from typing import Any, Dict, List, Optional
 
+from sysadmin_telemetry.tools._privacy import redact_public_ips_in_text, redact_windows_user_paths
+
+_SECRET_VALUE_RE = re.compile(
+    r"(?:"
+    r"AQ\.[A-Za-z0-9_-]{20,}"
+    r"|AIza[0-9A-Za-z_-]{20,}"
+    r"|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}"
+    r"|gsk_[A-Za-z0-9]{20,}"
+    r"|pplx-[A-Za-z0-9]{20,}"
+    r"|nvapi-[A-Za-z0-9_-]{20,}"
+    r"|hf_[A-Za-z0-9]{20,}"
+    r"|csk-[A-Za-z0-9]{20,}"
+    r"|SG\.[A-Za-z0-9_-]{16,}"
+    r"|gh[pousr]_[A-Za-z0-9]{20,}"
+    r"|github_pat_[A-Za-z0-9_]{20,}"
+    r"|xox[abprs]-[A-Za-z0-9-]{10,}"
+    r"|Bearer\s+[A-Za-z0-9._-]{16,}"
+    r"|https?://[^:@/\s]+:[^@/\s]+@"
+    r")"
+)
+
 
 def redact_sensitive_value(key: str, val: str) -> str:
-    """Mask potential secrets and credentials in environment variables."""
+    """Mask potential secrets, usernames, Windows user paths, and public IPv4/IPv6 in env vars."""
     key_upper = key.upper()
-    sensitive_tokens = ["PASS", "SECRET", "TOKEN", "KEY", "AUTH", "CREDENTIAL", "PRIVATE"]
+    sensitive_tokens = ["PASS", "SECRET", "TOKEN", "KEY", "AUTH", "CREDENTIAL", "PRIVATE", "USERNAME"]
     if any(tok in key_upper for tok in sensitive_tokens):
         return "********"
-    return val
+    if _SECRET_VALUE_RE.search(val):
+        return "********"
+    return redact_public_ips_in_text(redact_windows_user_paths(val))
 
 
 def execute_env_diagnostic_collector(

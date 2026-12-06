@@ -1,5 +1,9 @@
 # Sysadmin Telemetry Toolkit
 
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776ab)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Portfolio Hub](https://img.shields.io/badge/Portfolio-sysadmin--telemetry--toolkit-0ea5e9)](https://abdelrahmanabuzed-onepice.github.io/#sysadmin-telemetry-toolkit)
+
 A modular Python diagnostic and telemetry monitoring suite engineered for systems administration, resource profiling, persistence auditing, and maintenance on Windows hosts.
 
 ## Architecture
@@ -82,7 +86,8 @@ Execute the unit test suite using pytest:
 pytest tests/
 ```
 
-## Author
+## Author & Bilingual Summary (نبذة عربية)
 
-Abdelrahman Abouzed  
-GitHub: [abdelrahmanabuzed-onepice](https://github.com/abdelrahmanabuzed-onepice)
+Abdelrahman Abouzed — [GitHub `@abdelrahmanabuzed-onepice`](https://github.com/abdelrahmanabuzed-onepice) • [Portfolio Hub (`#sysadmin-telemetry-toolkit`)](https://abdelrahmanabuzed-onepice.github.io/#sysadmin-telemetry-toolkit) • [PCMan](https://github.com/abdelrahmanabuzed-onepice/PCMan) • [Windows Forensics Toolkit](https://github.com/abdelrahmanabuzed-onepice/windows-forensics-toolkit).
+
+**بالعربية:** أدوات إدارة ومراقبة أنظمة ويندوز (فحص المهام المجدولة المشبوهة وبرامج بدء التشغيل، فك تشفير أوامر PowerShell، وجمع بيانات البيئة مع إخفاء الأسرار والعناوين العامة).

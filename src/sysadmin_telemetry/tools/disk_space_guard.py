@@ -44,8 +44,10 @@ def execute_disk_space_guard(
 
     target_depth = target_dir.rstrip(os.path.sep).count(os.path.sep)
 
-    for root, _, files in os.walk(target_dir):
+    for root, dirs, files in os.walk(target_dir, followlinks=False):
         current_depth = root.count(os.path.sep) - target_depth
+        if current_depth >= max_scan_depth:
+            dirs[:] = []
         if current_depth > max_scan_depth:
             continue
 

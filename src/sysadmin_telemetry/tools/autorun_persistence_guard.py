@@ -1,19 +1,37 @@
 """Autorun persistence auditor for Windows registry run keys and startup directories."""
 
+from __future__ import annotations
+
 import argparse
+import logging
 import os
 import platform
+import re
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+from sysadmin_telemetry.tools._privacy import sanitize_command_string
+
+logger = logging.getLogger(__name__)
 
 try:
     import winreg
 except ImportError:
     winreg = None  # type: ignore
 
+_AUTORUN_RULES: Tuple[Tuple[re.Pattern[str], str, str], ...] = (
+    (re.compile(r"(?i)(?:^|\s)-(?:enc|encodedcommand)\b"), "HIGH", "Executes Base64-encoded PowerShell payload"),
+    (re.compile(r"(?i)\b(?:mshta|rundll32|regsvr32|certutil|bitsadmin|forfiles|pcalua|wmic(?:\.exe)?\s+process\s+call\s+create)\b"), "HIGH", "Invokes LOLBin persistence proxy"),
+    (re.compile(r"(?i)\b(?:iex|invoke-expression|downloadstring|downloadfile|invoke-webrequest|invoke-restmethod|iwr|irm|frombase64string)\b"), "HIGH", "Contains dynamic download/eval cradle"),
+    (re.compile(r"(?i)\b(?:Set-MpPreference\s+.*-DisableRealtimeMonitoring|Add-MpPreference\s+.*-ExclusionPath|vssadmin(?:\.exe)?\s+delete\s+shadows)\b"), "HIGH", "Attempts Defender/shadow-copy defense tamper"),
+    (re.compile(r"(?i)(?:ms-appinstaller:|ms-msdt:)"), "HIGH", "Invokes untrusted Windows URI handler"),
+    (re.compile(r"(?i)(?:\\temp\\|appdata\\local\\temp|users\\public\\|\\programdata\\)"), "HIGH", "Executes binary from writable temp/public folder"),
+    (re.compile(r"(?i)\.(?:bat|vbs|vbe|ps1|cmd|hta)\b"), "MEDIUM", "Runs script interpreter directly on startup"),
+)
+
 
 def scan_registry_run_keys() -> List[Dict[str, str]]:
-    """Scan standard Windows Run and RunOnce registry hives."""
+    """Scan standard and WOW6432Node Windows Run and RunOnce registry hives (read-only)."""
     entries: List[Dict[str, str]] = []
     if winreg is None:
         return entries
@@ -23,6 +41,7 @@ def scan_registry_run_keys() -> List[Dict[str, str]]:
         (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\RunOnce", "HKCU_RunOnce"),
         (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Run", "HKLM_Run"),
         (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\RunOnce", "HKLM_RunOnce"),
+        (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", "HKLM_WOW64_Run"),
     ]
 
     for root_hive, subkey, label in hives:
@@ -36,7 +55,8 @@ def scan_registry_run_keys() -> List[Dict[str, str]]:
                         "name": str(val_name),
                         "command": str(val_data),
                     })
-        except (OSError, PermissionError):
+        except (OSError, PermissionError) as exc:
+            logger.debug("Skipping registry autorun hive %s: %s", label, exc)
             continue
 
     return entries
@@ -61,39 +81,78 @@ def scan_startup_folders() -> List[Dict[str, str]]:
                             "filename": fname,
                             "path": fpath,
                         })
-            except (OSError, PermissionError):
+            except (OSError, PermissionError) as exc:
+                logger.debug("Skipping startup folder %s: %s", folder, exc)
                 continue
 
     return entries
 
 
+def _evaluate_command_risk(command_text: str) -> List[Tuple[str, str]]:
+    """Return list of (severity, reason) findings matched in a startup command."""
+    matches: List[Tuple[str, str]] = []
+    for pat, severity, reason in _AUTORUN_RULES:
+        if pat.search(command_text):
+            matches.append((severity, reason))
+    return matches
+
+
 def execute_autorun_persistence_guard(
     include_startup_folder: bool = True,
     flag_temp_binaries: bool = True,
+    registry_override: Optional[List[Dict[str, str]]] = None,
+    startup_override: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """Audit system autoruns and persistence locations for potential anomalies."""
     is_win = platform.system().lower() == "windows"
-    registry_items = scan_registry_run_keys() if is_win else []
-    startup_items = scan_startup_folders() if (is_win and include_startup_folder) else []
+    registry_items = (
+        registry_override
+        if registry_override is not None
+        else (scan_registry_run_keys() if is_win else [])
+    )
+    startup_items = (
+        startup_override
+        if startup_override is not None
+        else (scan_startup_folders() if (is_win and include_startup_folder) else [])
+    )
 
+    safe_registry = [
+        {
+            "hive": r.get("hive", ""),
+            "name": r.get("name", ""),
+            "command": sanitize_command_string(r.get("command", "")),
+        }
+        for r in registry_items
+    ]
     suspicious_entries: List[Dict[str, Any]] = []
 
     if flag_temp_binaries:
-        temp_indicators = ["appdata\\local\\temp", "c:\\temp", "c:\\windows\\temp", ".bat", ".vbs", ".ps1"]
-        for r in registry_items:
-            cmd_lower = r["command"].lower()
-            if any(ind in cmd_lower for ind in temp_indicators):
-                suspicious_entries.append({"type": "registry", "entry": r, "reason": "Executes script or temp binary"})
+        for raw_r, safe_r in zip(registry_items, safe_registry):
+            hits = _evaluate_command_risk(raw_r.get("command", ""))
+            if hits:
+                severity = "HIGH" if any(sev == "HIGH" for sev, _ in hits) else "MEDIUM"
+                suspicious_entries.append({
+                    "type": "registry",
+                    "severity": severity,
+                    "entry": safe_r,
+                    "reason": "; ".join(reason for _, reason in hits),
+                })
+
         for s in startup_items:
-            fname_lower = s["filename"].lower()
-            if any(fname_lower.endswith(ext) for ext in [".bat", ".vbs", ".ps1", ".cmd"]):
-                suspicious_entries.append({"type": "startup_folder", "entry": s, "reason": "Executable script in startup folder"})
+            fname_lower = s.get("filename", "").lower()
+            if fname_lower.endswith((".bat", ".vbs", ".vbe", ".ps1", ".cmd", ".hta")):
+                suspicious_entries.append({
+                    "type": "startup_folder",
+                    "severity": "MEDIUM",
+                    "entry": s,
+                    "reason": "Executable script in startup folder",
+                })
 
     return {
         "status": "success",
         "platform": platform.system(),
-        "registry_run_keys_count": len(registry_items),
-        "registry_entries": registry_items,
+        "registry_run_keys_count": len(safe_registry),
+        "registry_entries": safe_registry,
         "startup_items_count": len(startup_items),
         "startup_entries": startup_items,
         "flagged_suspicious_count": len(suspicious_entries),
@@ -133,6 +192,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Registry Persistence Entries: {result['registry_run_keys_count']}")
         print(f"Startup Folder Entries: {result['startup_items_count']}")
         print(f"Suspicious Indicators: {result['flagged_suspicious_count']}")
+        for item in result["flagged_entries"]:
+            print(f"  - [{item['severity']}][{item['type']}] {item['reason']}")
         return 0
     except Exception as exc:
         sys.stderr.write(f"Persistence guard error: {exc}\n")

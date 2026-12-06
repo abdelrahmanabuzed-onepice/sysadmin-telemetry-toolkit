@@ -1,18 +1,33 @@
 """Service watchdog and process health monitor with automated recovery capabilities."""
 
 import argparse
-import os
 import platform
+import re
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional
 
+from sysadmin_telemetry.tools._privacy import sanitize_command_string
+
+_SAFE_SERVICE_NAME_RE = re.compile(r"\A[A-Za-z0-9_.$-]{1,256}\Z")
+
+
+def validate_service_name(service_name: str) -> str:
+    """Validate Windows service name against control chars, switches, and spaces."""
+    if not service_name or any(ch in service_name for ch in ("\r", "\n", "\x00")):
+        raise ValueError(f"Invalid service name: {service_name!r}")
+    clean = service_name.strip()
+    if not clean or clean.startswith("-") or not _SAFE_SERVICE_NAME_RE.match(clean):
+        raise ValueError(f"Invalid service name: {service_name!r}")
+    return clean
+
 
 def query_windows_service(service_name: str) -> Dict[str, Any]:
     """Query service status on Windows using the sc command."""
+    safe_name = validate_service_name(service_name)
     try:
         proc = subprocess.run(
-            ["sc", "query", service_name],
+            ["sc", "query", safe_name],
             capture_output=True,
             text=True,
             timeout=5,
@@ -29,49 +44,50 @@ def query_windows_service(service_name: str) -> Dict[str, Any]:
                     state = parts[1].strip()
                     break
         return {
-            "name": service_name,
+            "name": safe_name,
             "running": is_running,
             "state": state,
             "exit_code": proc.returncode,
         }
     except Exception as exc:
         return {
-            "name": service_name,
+            "name": safe_name,
             "running": False,
             "state": "ERROR",
-            "error": str(exc),
+            "error": sanitize_command_string(str(exc)),
         }
 
 
 def restart_windows_service(service_name: str) -> Dict[str, Any]:
     """Attempt to restart a Windows service."""
+    safe_name = validate_service_name(service_name)
     try:
         stop_proc = subprocess.run(
-            ["net", "stop", service_name],
+            ["net", "stop", safe_name],
             capture_output=True,
             text=True,
             timeout=10,
             check=False,
         )
         start_proc = subprocess.run(
-            ["net", "start", service_name],
+            ["net", "start", safe_name],
             capture_output=True,
             text=True,
             timeout=10,
             check=False,
         )
         return {
-            "service": service_name,
+            "service": safe_name,
             "stopped": stop_proc.returncode == 0,
             "started": start_proc.returncode == 0,
-            "message": start_proc.stdout.strip() or start_proc.stderr.strip(),
+            "message": sanitize_command_string(start_proc.stdout.strip() or start_proc.stderr.strip()),
         }
     except Exception as exc:
         return {
-            "service": service_name,
+            "service": safe_name,
             "stopped": False,
             "started": False,
-            "error": str(exc),
+            "error": sanitize_command_string(str(exc)),
         }
 
 
@@ -88,15 +104,16 @@ def execute_service_watchdog(
     restart_results: List[Dict[str, Any]] = []
 
     for s_name in target_services:
+        clean_svc = validate_service_name(s_name)
         if is_win:
-            info = query_windows_service(s_name)
+            info = query_windows_service(clean_svc)
         else:
-            info = {"name": s_name, "running": False, "state": "UNSUPPORTED_PLATFORM"}
+            info = {"name": clean_svc, "running": False, "state": "UNSUPPORTED_PLATFORM"}
 
         service_results.append(info)
 
         if auto_restart and not info.get("running", False) and is_win:
-            recovery = restart_windows_service(s_name)
+            recovery = restart_windows_service(clean_svc)
             restart_results.append(recovery)
 
     all_healthy = all(s.get("running", False) for s in service_results)
