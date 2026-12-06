@@ -23,9 +23,10 @@ _AUTORUN_RULES: Tuple[Tuple[re.Pattern[str], str, str], ...] = (
     (re.compile(r"(?i)(?:^|\s)-(?:enc|encodedcommand)\b"), "HIGH", "Executes Base64-encoded PowerShell payload"),
     (re.compile(r"(?i)\b(?:mshta|rundll32|regsvr32|certutil|bitsadmin|forfiles|pcalua|wmic(?:\.exe)?\s+process\s+call\s+create)\b"), "HIGH", "Invokes LOLBin persistence proxy"),
     (re.compile(r"(?i)\b(?:iex|invoke-expression|downloadstring|downloadfile|invoke-webrequest|invoke-restmethod|iwr|irm|frombase64string)\b"), "HIGH", "Contains dynamic download/eval cradle"),
-    (re.compile(r"(?i)\b(?:Set-MpPreference\s+.*-DisableRealtimeMonitoring|Add-MpPreference\s+.*-ExclusionPath|vssadmin(?:\.exe)?\s+delete\s+shadows)\b"), "HIGH", "Attempts Defender/shadow-copy defense tamper"),
+    (re.compile(r"(?i)\b(?:Set-MpPreference\s+[^\r\n]*-Disable(?:Realtime|Behavior|IOAV)Monitoring|Add-MpPreference\s+[^\r\n]*-Exclusion(?:Path|Process)|vssadmin(?:\.exe)?\s+delete\s+shadows|wbadmin(?:\.exe)?\s+delete\s+catalog|bcdedit(?:\.exe)?\s+[^\r\n]*\brecoveryenabled\s+no)\b"), "HIGH", "Attempts Defender/shadow-copy defense tamper"),
+    (re.compile(r"(?i)(?:\bprocdump(?:64)?(?:\.exe)?\b[^\r\n]*\blsass\b|\brundll32(?:\.exe)?\b[^\r\n]*\bcomsvcs\.dll\b[^\r\n]*\bminidump\b|\bsekurlsa::|\bmimikatz\b|\breg(?:\.exe)?\s+save\s+hklm[\\/](?:sam|system|security)\b)"), "HIGH", "Attempts LSASS/SAM credential dumping"),
     (re.compile(r"(?i)(?:ms-appinstaller:|ms-msdt:)"), "HIGH", "Invokes untrusted Windows URI handler"),
-    (re.compile(r"(?i)(?:\\temp\\|appdata\\local\\temp|users\\public\\|\\programdata\\)"), "HIGH", "Executes binary from writable temp/public folder"),
+    (re.compile(r"(?i)(?:[\\/]temp[\\/]|appdata[\\/]local[\\/]temp|users[\\/]public[\\/]|[\\/]programdata[\\/])"), "HIGH", "Executes binary from writable temp/public folder"),
     (re.compile(r"(?i)\.(?:bat|vbs|vbe|ps1|cmd|hta)\b"), "MEDIUM", "Runs script interpreter directly on startup"),
 )
 
@@ -124,6 +125,14 @@ def execute_autorun_persistence_guard(
         }
         for r in registry_items
     ]
+    safe_startup = [
+        {
+            "folder": sanitize_command_string(s.get("folder", "")),
+            "filename": s.get("filename", ""),
+            "path": sanitize_command_string(s.get("path", "")),
+        }
+        for s in startup_items
+    ]
     suspicious_entries: List[Dict[str, Any]] = []
 
     if flag_temp_binaries:
@@ -138,7 +147,7 @@ def execute_autorun_persistence_guard(
                     "reason": "; ".join(reason for _, reason in hits),
                 })
 
-        for s in startup_items:
+        for s in safe_startup:
             fname_lower = s.get("filename", "").lower()
             if fname_lower.endswith((".bat", ".vbs", ".vbe", ".ps1", ".cmd", ".hta")):
                 suspicious_entries.append({
@@ -153,8 +162,8 @@ def execute_autorun_persistence_guard(
         "platform": platform.system(),
         "registry_run_keys_count": len(safe_registry),
         "registry_entries": safe_registry,
-        "startup_items_count": len(startup_items),
-        "startup_entries": startup_items,
+        "startup_items_count": len(safe_startup),
+        "startup_entries": safe_startup,
         "flagged_suspicious_count": len(suspicious_entries),
         "flagged_entries": suspicious_entries,
     }

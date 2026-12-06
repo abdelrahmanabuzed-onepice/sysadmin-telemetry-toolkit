@@ -41,12 +41,13 @@ _HIGH_RISK_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)(?:^|\s)-(?:enc|encodedcommand)\b"), "Executes Base64-encoded PowerShell payload"),
     (re.compile(r"(?i)\b(?:mshta|rundll32|regsvr32|certutil|bitsadmin|forfiles|pcalua|installutil|odbcconf)\b"), "Invokes LOLBin execution proxy"),
     (re.compile(r"(?i)\b(?:iex|invoke-expression|downloadstring|downloadfile|invoke-webrequest|invoke-restmethod|iwr|irm|frombase64string)\b"), "Contains dynamic download/eval cradle"),
-    (re.compile(r"(?i)\b(?:vssadmin(?:\.exe)?\s+delete\s+shadows|wbadmin(?:\.exe)?\s+delete\s+catalog|Set-MpPreference\s+.*-DisableRealtimeMonitoring|Add-MpPreference\s+.*-ExclusionPath)\b"), "Attempts Defender/shadow-copy defense tamper"),
+    (re.compile(r"(?i)\b(?:vssadmin(?:\.exe)?\s+delete\s+shadows|wbadmin(?:\.exe)?\s+delete\s+catalog|bcdedit(?:\.exe)?\s+[^\r\n]*\brecoveryenabled\s+no|Set-MpPreference\s+[^\r\n]*-Disable(?:Realtime|Behavior|IOAV)Monitoring|Add-MpPreference\s+[^\r\n]*-Exclusion(?:Path|Process))\b"), "Attempts Defender/shadow-copy defense tamper"),
+    (re.compile(r"(?i)(?:\bprocdump(?:64)?(?:\.exe)?\b[^\r\n]*\blsass\b|\brundll32(?:\.exe)?\b[^\r\n]*\bcomsvcs\.dll\b[^\r\n]*\bminidump\b|\bsekurlsa::|\bmimikatz\b|\breg(?:\.exe)?\s+save\s+hklm[\\/](?:sam|system|security)\b)"), "Attempts LSASS/SAM credential dumping"),
     (re.compile(r"(?i)(?:https?://|ms-appinstaller:|ms-msdt:)"), "References external or unsafe URI target in task action"),
 )
 
 _MEDIUM_RISK_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(?i)(?:\\temp\\|appdata\\|users\\public\\|\\programdata\\)"), "Runs binary from writable user/temp location"),
+    (re.compile(r"(?i)(?:[\\/]temp[\\/]|appdata[\\/]|users[\\/]public[\\/]|[\\/]programdata[\\/])"), "Runs binary from writable user/temp location"),
     (re.compile(r"(?i)\.(?:vbs|vbe|js|jse|bat|cmd|ps1|hta)\b"), "Executes script interpreter file extension"),
     (re.compile(r"(?i)\b(?:wscript|cscript|powershell|pwsh)\b"), "Launches scripting host from scheduled task"),
 )

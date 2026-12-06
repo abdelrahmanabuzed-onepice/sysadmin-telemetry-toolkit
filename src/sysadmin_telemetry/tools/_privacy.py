@@ -31,20 +31,24 @@ _IPV6_RE = re.compile(
 _URL_USERINFO_RE = re.compile(r"(?i)([a-z][a-z0-9+.-]{0,15}://)([^/\s@]+@)")
 _AUTH_HEADER_RE = re.compile(
     r"(?i)("
-    r"\b(?:Proxy-)?Authorization\s*:\s*(?:(?:Bearer|Basic|Token)\s+)?"
-    r"|\b(?:X-Api-Key|Api-Key)\s*:\s*"
-    r"|\b(?:Bearer|Token)\s+"
-    r")(?!\[REDACTED\b|(?:Bearer|Basic|Token)\s+\[REDACTED\b)[A-Za-z0-9._\-~+/=]+"
+    r"\b(?:Proxy-)?Authorization[\"']?\s*:\s*[\"']?(?:(?:Bearer|Basic|Token)\s+)?"
+    r"|\b(?:X-Goog-Api-Key|X-Api-Key|Api-Key)[\"']?\s*:\s*[\"']?"
+    r"|\bBearer\s+"
+    r"|\b(?:Basic|Token)\s+(?=(?-i:[A-Za-z0-9._\-~+/=]*(?:[\d_\-~+/=]|[a-z][A-Z]|[A-Z]{2,}[a-z0-9])|[A-Za-z0-9]{12,}))"
+    r")(?!\[REDACTED\b|(?:Bearer|Basic|Token)\s+\[REDACTED\b)([^\s,;'\"]+)"
 )
 _SECRET_KV_RE = re.compile(
-    r"(?i)((?:--|\b)(?:password|passwd|pwd|token|secret|client_secret|x-api-key|x-goog-api-key|api[_-]?key|apikey|access[_-]?token|auth)\s*[:=]\s*[\"']?)(?!\[REDACTED\b)([^\s,;'\"]+)"
+    r"(?i)((?:--|\b)(?:password|passwd|pwd|token|secret|client[_-]?secret|x-api-key|x-goog-api-key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|auth)[\"']?\s*[:=]\s*[\"']?)(?!\[REDACTED\b)([^\s,;'\"]+)"
 )
 _TOKEN_PREFIX_RE = re.compile(
-    r"\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9_-]{16,}|"
-    r"pplx-[A-Za-z0-9_-]{16,}|nvapi-[A-Za-z0-9_-]{12,}|csk-[A-Za-z0-9_-]{12,}|"
-    r"AQ\.[A-Za-z0-9_-]{16,}|SG\.[A-Za-z0-9._-]{16,}|hf_[A-Za-z0-9]{12,}|"
-    r"gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{12,}|"
-    r"xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b"
+    r"\b(?:sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9_-]{12,}|"
+    r"pplx-[A-Za-z0-9_-]{12,}|nvapi-[A-Za-z0-9_-]{12,}|csk-[A-Za-z0-9_-]{12,}|"
+    r"AQ\.[A-Za-z0-9_-]{16,}|SG\.[A-Za-z0-9._-]{16,}|hf_[A-Za-z0-9_-]{12,}|"
+    r"gh[pousr]_[A-Za-z0-9_-]{12,}|github_pat_[A-Za-z0-9_]{12,}|"
+    r"xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16})\b"
+)
+_LINUX_HOME_PATH_RE = re.compile(
+    r"(/home/)(?!(?:<USER>|linuxbrew|\[REDACTED-USER\])(?:/|$))([^/\r\n\s\"']+)"
 )
 _WIN_USER_PATH_RE = re.compile(
     r"(?i)([A-Z]:[\\/]+Users[\\/]+)(?!(?:Public|Default(?:\s+User)?|All Users|\[REDACTED-USER\])(?:[\\/]|$))([^\\/\r\n\"']+)"
@@ -63,9 +67,10 @@ def is_local_ip(ip_str: str) -> bool:
     if isinstance(addr, ipaddress.IPv6Address):
         mapped = addr.ipv4_mapped
         if mapped is not None:
-            return any(mapped in net for net in _LOCAL_IPV4_NETS)
-        return any(addr in net for net in _LOCAL_IPV6_NETS)
-    return any(addr in net for net in _LOCAL_IPV4_NETS)
+            addr = mapped
+        else:
+            return addr.is_unspecified or any(addr in net for net in _LOCAL_IPV6_NETS)
+    return addr.is_unspecified or any(addr in net for net in _LOCAL_IPV4_NETS)
 
 
 def redact_public_ips_in_text(text: str) -> str:
@@ -112,4 +117,5 @@ def sanitize_command_string(text: str) -> str:
     cleaned = _SECRET_KV_RE.sub(r"\1[REDACTED-SECRET]", cleaned)
     cleaned = _TOKEN_PREFIX_RE.sub("[REDACTED-SECRET]", cleaned)
     cleaned = redact_windows_user_paths(cleaned)
+    cleaned = _LINUX_HOME_PATH_RE.sub(r"\1[REDACTED-USER]", cleaned)
     return redact_public_ips_in_text(cleaned)

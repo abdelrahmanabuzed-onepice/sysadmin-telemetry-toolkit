@@ -424,5 +424,61 @@ def test_service_watchdog_validation_event_ids_and_cleaner_privacy(tmp_path):
         assert "[REDACTED-USER]" in res_clean["sample_actioned"][0]
 
 
+def test_privacy_prose_linux_home_lsass_autorun_and_scheduled_task_hardening():
+    from sysadmin_telemetry.tools._privacy import is_local_ip, sanitize_command_string
+    from sysadmin_telemetry.tools.autorun_persistence_guard import execute_autorun_persistence_guard
+    from sysadmin_telemetry.tools.scheduled_task_inspector import execute_scheduled_task_inspector
+
+    assert is_local_ip("0.0.0.0") is True
+    assert is_local_ip("::") is True
+
+    sample = (
+        "Token bucket ok; Basic docs ready; bind=0.0.0.0:8080; home=/home/abdelrahman/logs; "
+        "--password=\"qSec!\" {\"client_secret\": \"sec_12345\", \"Proxy-Authorization\": \"Basic dXNlcjpwYXNz\"} "
+        "x-goog-api-key: raw_goog_1 Authorization: raw_hdr_2 "
+        "ci=ghs_serviceToken1234 pat=github_pat_1234567890abcd hf=hf_abcdef123456"
+    )
+    once = sanitize_command_string(raw := sample)
+    assert sanitize_command_string(once) == once
+    assert "Token bucket ok" in once
+    assert "Basic docs ready" in once
+    assert "bind=0.0.0.0:8080" in once
+    assert "/home/[REDACTED-USER]/logs" in once
+    assert "abdelrahman" not in once
+    assert "--password=\"[REDACTED-SECRET]\"" in once
+    assert "\"client_secret\": \"[REDACTED-SECRET]\"" in once
+    assert "\"Proxy-Authorization\": \"Basic [REDACTED-SECRET]\"" in once
+    for leaked in ("qSec!", "sec_12345", "dXNlcjpwYXNz", "raw_goog_1", "raw_hdr_2", "ghs_serviceToken1234", "github_pat_1234567890abcd", "hf_abcdef123456"):
+        assert leaked not in once
+
+    auto = execute_autorun_persistence_guard(
+        registry_override=[
+            {"hive": "HKCU_Run", "name": "Dump", "command": "procdump64.exe -ma lsass C:/Users/Public/d.dmp"},
+            {"hive": "HKLM_Run", "name": "Bcd", "command": "bcdedit.exe /set {default} recoveryenabled No"},
+        ],
+        startup_override=[
+            {
+                "folder": r"C:\Users\abdelrahman\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup",
+                "filename": "helper.ps1",
+                "path": r"C:\Users\abdelrahman\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\helper.ps1",
+            }
+        ],
+    )
+    assert auto["flagged_suspicious_count"] == 3
+    assert "abdelrahman" not in auto["startup_entries"][0]["path"]
+    assert "[REDACTED-USER]" in auto["startup_entries"][0]["path"]
+    assert any("LSASS/SAM" in item["reason"] for item in auto["flagged_entries"])
+    assert any("defense tamper" in item["reason"] for item in auto["flagged_entries"])
+
+    tasks = execute_scheduled_task_inspector(
+        tasks_override=[
+            {"name": "\\Custom\\Hive", "action": "reg.exe save hklm\\sam C:/Temp/sam.hiv", "status": "Ready", "next_run": "N/A"},
+        ]
+    )
+    assert tasks["suspicious_count"] == 1
+    assert tasks["suspicious_tasks"][0]["severity"] == "HIGH"
+    assert any("LSASS/SAM" in r for r in tasks["suspicious_tasks"][0]["reasons"])
+
+
 
 
