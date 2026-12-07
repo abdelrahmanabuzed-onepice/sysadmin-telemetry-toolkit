@@ -14,9 +14,13 @@ _HIGH_SIGNAL_SECURITY_IDS: Dict[str, str] = {
     "1102": "Security Audit Log Cleared (Event 1102)",
     "1100": "Event Logging Service Shut Down (Event 1100)",
     "104": "System Event Log Cleared (Event 104)",
+    "1116": "Windows Defender Malware Detected (Event 1116)",
+    "5001": "Windows Defender Real-Time Protection Disabled (Event 5001)",
+    "5007": "Windows Defender Configuration Changed (Event 5007)",
     "4698": "Scheduled Task Created (Event 4698)",
     "4720": "User Account Created (Event 4720)",
     "4724": "Attempt Made to Reset Account Password (Event 4724)",
+    "4728": "Member Added to Security-Enabled Global Group (Event 4728)",
     "4732": "Member Added to Security-Enabled Local Group (Event 4732)",
     "7045": "New Service Installed (Event 7045)",
 }

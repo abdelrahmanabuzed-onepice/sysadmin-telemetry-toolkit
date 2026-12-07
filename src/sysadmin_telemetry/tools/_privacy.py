@@ -38,12 +38,15 @@ _AUTH_HEADER_RE = re.compile(
     r")(?!\[REDACTED\b|(?:Bearer|Basic|Token)\s+\[REDACTED\b)([^\s,;'\"]+)"
 )
 _SECRET_KV_RE = re.compile(
-    r"(?i)((?:--|\b)(?:password|passwd|pwd|token|secret|client[_-]?secret|x-api-key|x-goog-api-key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|auth)[\"']?\s*[:=]\s*[\"']?)(?!\[REDACTED\b)([^\s,;'\"]+)"
+    r"(?i)("
+    r"--(?:password|passwd|pwd|token|secret|secret[_-]?key|client[_-]?secret|x-api-key|x-goog-api-key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|auth)\s*(?:=|\s+)\s*[\"']?"
+    r"|\b(?:password|passwd|pwd|token|secret|secret[_-]?key|client[_-]?secret|x-api-key|x-goog-api-key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|auth)[\"']?\s*[:=]\s*[\"']?"
+    r")(?!\[REDACTED\b)([^\s,;'\"]+)"
 )
 _TOKEN_PREFIX_RE = re.compile(
-    r"\b(?:sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9_-]{12,}|"
+    r"\b(?:sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{12,}|gsk_[A-Za-z0-9_-]{12,}|"
     r"pplx-[A-Za-z0-9_-]{12,}|nvapi-[A-Za-z0-9_-]{12,}|csk-[A-Za-z0-9_-]{12,}|"
-    r"AQ\.[A-Za-z0-9_-]{16,}|SG\.[A-Za-z0-9._-]{16,}|hf_[A-Za-z0-9_-]{12,}|"
+    r"AQ\.[A-Za-z0-9_-]{16,}|SG\.[A-Za-z0-9._-]{12,}|hf_[A-Za-z0-9_-]{12,}|"
     r"gh[pousr]_[A-Za-z0-9_-]{12,}|github_pat_[A-Za-z0-9_]{12,}|"
     r"xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16})\b"
 )

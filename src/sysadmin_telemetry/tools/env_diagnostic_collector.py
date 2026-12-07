@@ -11,37 +11,37 @@ import socket
 import sys
 from typing import Any, Dict, List, Optional
 
-from sysadmin_telemetry.tools._privacy import redact_public_ips_in_text, redact_windows_user_paths
+from sysadmin_telemetry.tools._privacy import sanitize_command_string
 
 _SECRET_VALUE_RE = re.compile(
     r"(?:"
-    r"AQ\.[A-Za-z0-9_-]{20,}"
-    r"|AIza[0-9A-Za-z_-]{20,}"
-    r"|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}"
-    r"|gsk_[A-Za-z0-9]{20,}"
-    r"|pplx-[A-Za-z0-9]{20,}"
-    r"|nvapi-[A-Za-z0-9_-]{20,}"
-    r"|hf_[A-Za-z0-9]{20,}"
-    r"|csk-[A-Za-z0-9]{20,}"
-    r"|SG\.[A-Za-z0-9_-]{16,}"
-    r"|gh[pousr]_[A-Za-z0-9]{20,}"
-    r"|github_pat_[A-Za-z0-9_]{20,}"
+    r"AQ\.[A-Za-z0-9_-]{16,}"
+    r"|AIza[0-9A-Za-z_-]{16,}"
+    r"|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{12,}"
+    r"|gsk_[A-Za-z0-9_-]{12,}"
+    r"|pplx-[A-Za-z0-9_-]{12,}"
+    r"|nvapi-[A-Za-z0-9_-]{12,}"
+    r"|hf_[A-Za-z0-9_-]{12,}"
+    r"|csk-[A-Za-z0-9_-]{12,}"
+    r"|SG\.[A-Za-z0-9_-]{12,}"
+    r"|gh[pousr]_[A-Za-z0-9_-]{12,}"
+    r"|github_pat_[A-Za-z0-9_]{12,}"
     r"|xox[abprs]-[A-Za-z0-9-]{10,}"
-    r"|Bearer\s+[A-Za-z0-9._-]{16,}"
+    r"|Bearer\s+[A-Za-z0-9._-]{12,}"
     r"|https?://[^:@/\s]+:[^@/\s]+@"
     r")"
 )
 
 
 def redact_sensitive_value(key: str, val: str) -> str:
-    """Mask potential secrets, usernames, Windows user paths, and public IPv4/IPv6 in env vars."""
+    """Mask potential secrets, usernames, Windows/Linux user paths, and public IPv4/IPv6 in env vars."""
     key_upper = key.upper()
     sensitive_tokens = ["PASS", "SECRET", "TOKEN", "KEY", "AUTH", "CREDENTIAL", "PRIVATE", "USERNAME"]
     if any(tok in key_upper for tok in sensitive_tokens):
         return "********"
     if _SECRET_VALUE_RE.search(val):
         return "********"
-    return redact_public_ips_in_text(redact_windows_user_paths(val))
+    return sanitize_command_string(val)
 
 
 def execute_env_diagnostic_collector(
@@ -53,6 +53,7 @@ def execute_env_diagnostic_collector(
     for k, v in os.environ.items():
         env_vars[k] = redact_sensitive_value(k, v) if redact_secrets else v
 
+    executable_path = sanitize_command_string(sys.executable) if redact_secrets else sys.executable
     diagnostic_payload = {
         "os": {
             "system": platform.system(),
@@ -65,7 +66,7 @@ def execute_env_diagnostic_collector(
             "version": platform.python_version(),
             "compiler": platform.python_compiler(),
             "build": platform.python_build(),
-            "executable": sys.executable,
+            "executable": executable_path,
         },
         "environment_variables": env_vars,
         "variable_count": len(env_vars),
@@ -78,7 +79,7 @@ def execute_env_diagnostic_collector(
 
     return {
         "status": "success",
-        "output_file": output_file,
+        "output_file": sanitize_command_string(output_file) if (output_file and redact_secrets) else output_file,
         "diagnostics": diagnostic_payload,
     }
 

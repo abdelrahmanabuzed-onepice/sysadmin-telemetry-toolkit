@@ -28,7 +28,7 @@ def _normalize_obfuscated_cmdline(text: str) -> str:
     return re.sub(r"`(?![nrt0`\"'abfv])([A-Za-z_])", r"\1", cleaned)
 
 
-def _decode_encoded_ps(cmdline: str) -> Optional[str]:
+def _decode_single_ps_stage(cmdline: str) -> Optional[str]:
     deobf = _normalize_obfuscated_cmdline(cmdline)
     m = _PS_ENC_RE.search(deobf)
     if not m:
@@ -52,6 +52,21 @@ def _decode_encoded_ps(cmdline: str) -> Optional[str]:
             decoded = raw.decode("utf-16-le", errors="replace")
     printable = "".join(ch for ch in decoded if ch.isprintable() or ch in "\r\n\t").strip()
     return printable or None
+
+
+def _decode_encoded_ps(cmdline: str, max_depth: int = 3) -> Optional[str]:
+    """Decode single or nested Base64 PowerShell -EncodedCommand payloads safely."""
+    stages: List[str] = []
+    current = cmdline or ""
+    for _ in range(max_depth):
+        decoded = _decode_single_ps_stage(current)
+        if not decoded or decoded in stages:
+            break
+        stages.append(decoded)
+        current = decoded
+    if not stages:
+        return None
+    return stages[0] if len(stages) == 1 else " | ".join(stages)
 
 
 def get_windows_processes() -> List[Dict[str, Any]]:
@@ -103,7 +118,9 @@ def execute_process_sentinel(
         "mimikatz", "netcat", "nc.exe", "procdump", "pwdump",
         "powershell -enc", "powershell.exe -enc", "cmd.exe /c powershell",
         "vssadmin delete shadows", "set-mppreference", "certutil -urlcache",
-        "mshta http", "bitsadmin /transfer",
+        "mshta http", "bitsadmin /transfer", "wevtutil cl", "clear-eventlog",
+        "ntdsutil", "netsh advfirewall", "comsvcs.dll", "minidump",
+        "commandlineeventconsumer", "bcdedit",
     ]
     patterns = [p.lower() for p in (suspicious_patterns or default_anomalies)]
 
