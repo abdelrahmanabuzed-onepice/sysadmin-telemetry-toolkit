@@ -19,7 +19,7 @@ _LOCAL_IPV6_NETS = (
     ipaddress.ip_network("fc00::/7"),
 )
 
-_IPV4_RE = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")
+_IPV4_RE = re.compile(r"(?<!\d)(?<!\d\.)(\d{1,3}(?:\.\d{1,3}){3})(?!\d|\.\d)")
 _IPV6_RE = re.compile(
     r"(?<![A-Za-z0-9:.])"
     r"(?:(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{0,4}|"
@@ -35,26 +35,26 @@ _AUTH_HEADER_RE = re.compile(
     r"|\b(?:X-Goog-Api-Key|X-Api-Key|Api-Key)[\"']?\s*:\s*[\"']?"
     r"|\bBearer\s+"
     r"|\b(?:Basic|Token)\s+(?=(?-i:[A-Za-z0-9._\-~+/=]*(?:[\d_\-~+/=]|[a-z][A-Z]|[A-Z]{2,}[a-z0-9])|[A-Za-z0-9]{12,}))"
-    r")(?!\[REDACTED\b|(?:Bearer|Basic|Token)\s+\[REDACTED\b)([^\s,;'\"]+)"
+    r")(?!\[REDACTED\b|(?:Bearer|Basic|Token)\s+\[REDACTED\b)([^\s,;'\"\]]+)"
 )
 _SECRET_KV_RE = re.compile(
     r"(?i)("
-    r"--(?:password|passwd|pwd|token|secret|secret[_-]?key|client[_-]?secret|x-api-key|x-goog-api-key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|auth)\s*(?:=|\s+)\s*[\"']?"
-    r"|\b(?:password|passwd|pwd|token|secret|secret[_-]?key|client[_-]?secret|x-api-key|x-goog-api-key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|auth)[\"']?\s*[:=]\s*[\"']?"
-    r")(?!\[REDACTED\b)([^\s,;'\"]+)"
+    r"--(?:password|passwd|pwd|token|secret|secret[_-]?key|private[_-]?key|client[_-]?secret|x-api-key|x-goog-api-key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|auth)\s*(?:=|\s+)\s*[\"']?"
+    r"|\b(?:password|passwd|pwd|token|secret|secret[_-]?key|private[_-]?key|client[_-]?secret|x-api-key|x-goog-api-key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|auth)[\"']?\s*[:=]\s*[\"']?"
+    r")(?!\[REDACTED\b)([^\s,;'\"\]]+)"
 )
 _TOKEN_PREFIX_RE = re.compile(
     r"\b(?:sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{12,}|gsk_[A-Za-z0-9_-]{12,}|"
     r"pplx-[A-Za-z0-9_-]{12,}|nvapi-[A-Za-z0-9_-]{12,}|csk-[A-Za-z0-9_-]{12,}|"
-    r"AQ\.[A-Za-z0-9_-]{16,}|SG\.[A-Za-z0-9._-]{12,}|hf_[A-Za-z0-9_-]{12,}|"
+    r"AQ\.[A-Za-z0-9_-]{12,}|SG\.[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]{12,})?|hf_[A-Za-z0-9_-]{12,}|"
     r"gh[pousr]_[A-Za-z0-9_-]{12,}|github_pat_[A-Za-z0-9_]{12,}|"
     r"xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16})\b"
 )
 _LINUX_HOME_PATH_RE = re.compile(
-    r"(/home/)(?!(?:<USER>|linuxbrew|\[REDACTED-USER\])(?:/|$))([^/\r\n\s\"']+)"
+    r"(/home/)(?!(?:<USER>|linuxbrew|\[REDACTED-USER\])(?:/|$|;))([^/\r\n\s\"';]+)"
 )
 _WIN_USER_PATH_RE = re.compile(
-    r"(?i)([A-Z]:[\\/]+Users[\\/]+)(?!(?:Public|Default(?:\s+User)?|All Users|\[REDACTED-USER\])(?:[\\/]|$))([^\\/\r\n\"']+)"
+    r"(?i)([A-Z]:[\\/]+Users[\\/]+)(?!(?:Public|Default(?:\s+User)?|All Users|<USER>|\[REDACTED-USER\])(?:[\\/]|$|;))([^\\/\r\n\"';]+)"
 )
 
 

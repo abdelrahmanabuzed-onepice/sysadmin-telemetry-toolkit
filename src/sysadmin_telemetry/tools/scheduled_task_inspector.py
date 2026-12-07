@@ -18,9 +18,18 @@ from sysadmin_telemetry.tools._privacy import sanitize_command_string
 
 logger = logging.getLogger(__name__)
 
+_CARET_ESCAPE_RE = re.compile(r"\^([A-Za-z0-9_.:/\\-])")
 _PS_ENC_RE = re.compile(
     r"(?i)(?:^|\s)-(?:e|en|enc|enco|encodedcommand)\s+[\"']?([A-Za-z0-9+/]{8,}={0,2})[\"']?"
 )
+
+
+def _normalize_obfuscated_action(text: str) -> str:
+    """Strip CMD caret (^) and PowerShell backtick (`) obfuscation escapes safely."""
+    if not text:
+        return ""
+    cleaned = _CARET_ESCAPE_RE.sub(r"\1", text)
+    return re.sub(r"`(?![nrt0`\"'abfv])([A-Za-z_])", r"\1", cleaned)
 
 _FALLBACK_TASKS: List[Dict[str, str]] = [
     {
@@ -90,10 +99,11 @@ def query_windows_scheduled_tasks() -> List[Dict[str, str]]:
 
 
 def _decode_encoded_powershell(command_line: str, _depth: int = 0) -> Optional[str]:
-    """Decode PowerShell -EncodedCommand payloads offline with secret/IP redaction."""
-    if not command_line or _depth > 1:
+    """Decode single or up-to-3-stage nested PowerShell -EncodedCommand payloads cleanly."""
+    if not command_line or _depth > 2:
         return None
-    m = _PS_ENC_RE.search(command_line)
+    normalized = _normalize_obfuscated_action(command_line)
+    m = _PS_ENC_RE.search(normalized)
     if not m:
         return None
     b64 = m.group(1)
@@ -124,17 +134,19 @@ def _decode_encoded_powershell(command_line: str, _depth: int = 0) -> Optional[s
 
 
 def _assess_task_action(action: str) -> Optional[Tuple[str, List[str], Optional[str]]]:
-    """Evaluate a task command and any decoded Base64 payload, returning (severity, reasons, decoded)."""
+    """Evaluate a task command (raw + deobfuscated) and any decoded Base64 payload."""
+    normalized = _normalize_obfuscated_action(action)
+    haystack = action if normalized == action else f"{action}\n{normalized}"
     reasons: List[str] = []
     severity = "NONE"
 
     for pat, label in _HIGH_RISK_PATTERNS:
-        if pat.search(action):
+        if pat.search(haystack):
             reasons.append(label)
             severity = "HIGH"
 
     for pat, label in _MEDIUM_RISK_PATTERNS:
-        if pat.search(action):
+        if pat.search(haystack):
             reasons.append(label)
             if severity == "NONE":
                 severity = "MEDIUM"
@@ -249,7 +261,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"  - [{item['severity']}] {item['task']['name']}: {item['reason']}")
         return 0
     except Exception as exc:
-        sys.stderr.write(f"Task inspector error: {exc}\n")
+        sys.stderr.write(f"Task inspector error: {sanitize_command_string(str(exc))}\n")
         return 1
 
 

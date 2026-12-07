@@ -15,7 +15,7 @@ from sysadmin_telemetry.tools._privacy import sanitize_command_string
 
 _SECRET_VALUE_RE = re.compile(
     r"(?:"
-    r"AQ\.[A-Za-z0-9_-]{16,}"
+    r"AQ\.[A-Za-z0-9_-]{12,}"
     r"|AIza[0-9A-Za-z_-]{16,}"
     r"|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{12,}"
     r"|gsk_[A-Za-z0-9_-]{12,}"
@@ -23,7 +23,7 @@ _SECRET_VALUE_RE = re.compile(
     r"|nvapi-[A-Za-z0-9_-]{12,}"
     r"|hf_[A-Za-z0-9_-]{12,}"
     r"|csk-[A-Za-z0-9_-]{12,}"
-    r"|SG\.[A-Za-z0-9_-]{12,}"
+    r"|SG\.[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]{12,})?"
     r"|gh[pousr]_[A-Za-z0-9_-]{12,}"
     r"|github_pat_[A-Za-z0-9_]{12,}"
     r"|xox[abprs]-[A-Za-z0-9-]{10,}"
@@ -113,7 +113,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Python: {diag['python']['version']} | Env Variables Collected: {diag['variable_count']}")
         return 0
     except Exception as exc:
-        sys.stderr.write(f"Diagnostic collector error: {exc}\n")
+        sys.stderr.write(f"Diagnostic collector error: {sanitize_command_string(str(exc))}\n")
         return 1
 
 

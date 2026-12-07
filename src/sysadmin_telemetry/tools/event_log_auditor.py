@@ -18,10 +18,13 @@ _HIGH_SIGNAL_SECURITY_IDS: Dict[str, str] = {
     "5001": "Windows Defender Real-Time Protection Disabled (Event 5001)",
     "5007": "Windows Defender Configuration Changed (Event 5007)",
     "4698": "Scheduled Task Created (Event 4698)",
+    "4719": "System Audit Policy Changed (Event 4719)",
     "4720": "User Account Created (Event 4720)",
+    "4722": "User Account Enabled (Event 4722)",
     "4724": "Attempt Made to Reset Account Password (Event 4724)",
     "4728": "Member Added to Security-Enabled Global Group (Event 4728)",
     "4732": "Member Added to Security-Enabled Local Group (Event 4732)",
+    "4756": "Member Added to Security-Enabled Universal Group (Event 4756)",
     "7045": "New Service Installed (Event 7045)",
 }
 
@@ -31,7 +34,7 @@ def _validate_log_channel(log_name: str, max_events: int) -> str:
     clean = (log_name or "").strip()
     if any(ch in (log_name or "") for ch in ("\r", "\n", "\x00")) or not clean or clean.startswith("/") or any(c.isspace() for c in clean):
         raise ValueError("Log name contains forbidden control characters, whitespace, or switch prefix.")
-    if max_events < 1:
+    if isinstance(max_events, bool) or not isinstance(max_events, int) or max_events < 1:
         raise ValueError("max_events must be >= 1.")
     return clean
 
@@ -156,7 +159,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"  [SECURITY] {af.get('security_note', '')} ({af.get('Date', '')})")
         return 0
     except Exception as exc:
-        sys.stderr.write(f"Event auditor error: {exc}\n")
+        sys.stderr.write(f"Event auditor error: {sanitize_command_string(str(exc))}\n")
         return 1
 
 

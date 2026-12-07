@@ -90,11 +90,24 @@ def scan_startup_folders() -> List[Dict[str, str]]:
     return entries
 
 
+_CARET_ESCAPE_RE = re.compile(r"\^([A-Za-z0-9_.:/\\-])")
+
+
+def _normalize_obfuscated_command(text: str) -> str:
+    """Strip CMD caret (^) and PowerShell backtick (`) obfuscation escapes safely."""
+    if not text:
+        return ""
+    cleaned = _CARET_ESCAPE_RE.sub(r"\1", text)
+    return re.sub(r"`(?![nrt0`\"'abfv])([A-Za-z_])", r"\1", cleaned)
+
+
 def _evaluate_command_risk(command_text: str) -> List[Tuple[str, str]]:
-    """Return list of (severity, reason) findings matched in a startup command."""
+    """Return list of (severity, reason) findings matched in raw or deobfuscated startup command."""
+    normalized = _normalize_obfuscated_command(command_text)
+    haystack = command_text if normalized == command_text else f"{command_text}\n{normalized}"
     matches: List[Tuple[str, str]] = []
     for pat, severity, reason in _AUTORUN_RULES:
-        if pat.search(command_text):
+        if pat.search(haystack):
             matches.append((severity, reason))
     return matches
 
@@ -206,7 +219,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"  - [{item['severity']}][{item['type']}] {item['reason']}")
         return 0
     except Exception as exc:
-        sys.stderr.write(f"Persistence guard error: {exc}\n")
+        sys.stderr.write(f"Persistence guard error: {sanitize_command_string(str(exc))}\n")
         return 1
 
 

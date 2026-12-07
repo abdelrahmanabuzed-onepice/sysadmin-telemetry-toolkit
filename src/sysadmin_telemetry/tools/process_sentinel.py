@@ -120,7 +120,9 @@ def execute_process_sentinel(
         "vssadmin delete shadows", "set-mppreference", "certutil -urlcache",
         "mshta http", "bitsadmin /transfer", "wevtutil cl", "clear-eventlog",
         "ntdsutil", "netsh advfirewall", "comsvcs.dll", "minidump",
-        "commandlineeventconsumer", "bcdedit",
+        "commandlineeventconsumer", "bcdedit", "lsass", "sekurlsa",
+        "filtertoconsumerbinding", "ms-appinstaller:", "ms-msdt:",
+        "frombase64string", "add-mppreference",
     ]
     patterns = [p.lower() for p in (suspicious_patterns or default_anomalies)]
 
@@ -219,7 +221,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Anomalous Indicators: {result['anomalous_count']}")
         return 0
     except Exception as exc:
-        sys.stderr.write(f"Process sentinel error: {exc}\n")
+        sys.stderr.write(f"Process sentinel error: {sanitize_command_string(str(exc))}\n")
         return 1
 
 
