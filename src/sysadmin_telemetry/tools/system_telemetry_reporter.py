@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import io
 import json
 import os
 import platform
@@ -11,20 +12,33 @@ import sys
 import time
 from typing import Any, Dict, List, Optional
 
+from sysadmin_telemetry.tools._privacy import (
+    atomic_write_text,
+    is_local_ip,
+    sanitize_command_string,
+    validate_safe_output_path,
+)
+
+
+def _csv_safe_cell(val: Any) -> str:
+    """Neutralize spreadsheet formulas (=,+,-,@,tab,CR,VT,FF,leading-space) and flatten newlines before CSV serialization."""
+    text = sanitize_command_string(str(val if val is not None else "")).replace("\r\n", "\n").replace("\r", "\n")
+    stripped = text.lstrip(" \t\r\n\x0b\x0c")
+    if text and (
+        text[0] in ("=", "+", "-", "@", "\t", "\r", "\x0b", "\x0c")
+        or (stripped and stripped[0] in ("=", "+", "-", "@"))
+    ):
+        return "'" + text
+    return text
+
 
 def redact_ip_address(ip_str: str) -> str:
     """Mask non-private IP addresses to protect public network identity."""
-    if not ip_str or ip_str in ("127.0.0.1", "::1", "localhost"):
+    if not isinstance(ip_str, str):
+        return "[REDACTED-IP]"
+    clean = ip_str.strip()
+    if not clean or clean.lower() == "localhost" or is_local_ip(clean):
         return ip_str
-    # Check if private IPv4
-    parts = ip_str.split(".")
-    if len(parts) == 4:
-        try:
-            p0, p1 = int(parts[0]), int(parts[1])
-            if p0 == 10 or (p0 == 172 and 16 <= p1 <= 31) or (p0 == 192 and p1 == 168):
-                return ip_str
-        except ValueError:
-            pass
     return "[REDACTED-IP]"
 
 
@@ -33,6 +47,12 @@ def execute_system_telemetry_reporter(
     output_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Capture comprehensive telemetry snapshot including CPU, storage, and network state."""
+    if not isinstance(output_format, str) or output_format.lower() not in ("json", "csv"):
+        raise ValueError(f"Unsupported output_format: {output_format!r}. Choose 'json' or 'csv'.")
+    fmt = output_format.lower()
+    if output_path is not None:
+        validate_safe_output_path(output_path, label="output_path")
+
     hostname = socket.gethostname()
     try:
         raw_ip = socket.gethostbyname(hostname)
@@ -47,7 +67,7 @@ def execute_system_telemetry_reporter(
     snapshot = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "host": {
-            "name": hostname,
+            "name": sanitize_command_string(hostname),
             "ip": host_ip,
             "platform": platform.platform(),
             "architecture": platform.machine(),
@@ -56,7 +76,7 @@ def execute_system_telemetry_reporter(
             "python_version": platform.python_version(),
         },
         "storage": {
-            "root_mount": root_path,
+            "root_mount": sanitize_command_string(root_path),
             "total_gb": round(total_b / (1024**3), 2),
             "used_gb": round(used_b / (1024**3), 2),
             "free_gb": round(free_b / (1024**3), 2),
@@ -65,25 +85,29 @@ def execute_system_telemetry_reporter(
     }
 
     if output_path:
-        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-        if output_format.lower() == "csv":
-            with open(output_path, "w", newline="", encoding="utf-8") as f:
-                writer = csv.writer(f)
-                writer.writerow(["Metric", "Value"])
-                writer.writerow(["Timestamp", snapshot["timestamp"]])
-                writer.writerow(["Hostname", hostname])
-                writer.writerow(["Platform", snapshot["host"]["platform"]])
-                writer.writerow(["CPU Cores", snapshot["host"]["cpu_cores"]])
-                writer.writerow(["Root Total GB", snapshot["storage"]["total_gb"]])
-                writer.writerow(["Root Free GB", snapshot["storage"]["free_gb"]])
+        if fmt == "csv":
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow(["Metric", "Value"])
+            writer.writerow(["Timestamp", snapshot["timestamp"]])
+            writer.writerow(["Hostname", _csv_safe_cell(hostname)])
+            writer.writerow(["Platform", _csv_safe_cell(snapshot["host"]["platform"])])
+            writer.writerow(["CPU Cores", snapshot["host"]["cpu_cores"]])
+            writer.writerow(["Root Total GB", snapshot["storage"]["total_gb"]])
+            writer.writerow(["Root Free GB", snapshot["storage"]["free_gb"]])
+            atomic_write_text(output_path, buf.getvalue(), encoding="utf-8", newline="")
         else:
-            with open(output_path, "w", encoding="utf-8") as f:
-                json.dump(snapshot, f, indent=2)
+            atomic_write_text(
+                output_path,
+                json.dumps(snapshot, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+                newline="",
+            )
 
     return {
         "status": "success",
-        "format": output_format,
-        "output_path": output_path,
+        "format": fmt,
+        "output_path": sanitize_command_string(output_path) if output_path else None,
         "telemetry": snapshot,
     }
 
@@ -124,7 +148,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"Report written to: {result['output_path']}")
         return 0
     except Exception as exc:
-        sys.stderr.write(f"Telemetry reporter error: {exc}\n")
+        sys.stderr.write(f"Telemetry reporter error: {sanitize_command_string(str(exc))}\n")
         return 1
 
 

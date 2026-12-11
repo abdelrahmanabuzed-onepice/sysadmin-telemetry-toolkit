@@ -7,46 +7,71 @@ import subprocess
 import sys
 from typing import Any, Dict, List, Optional
 
+from sysadmin_telemetry.tools._privacy import has_control_chars, sanitize_command_string
+
+
+_UNSAFE_CMD_CHARS = set("\r\n\x00&|^%<>;\"")
+
+
+def _validate_safe_junction_path(raw_path: str, label: str) -> str:
+    """Reject control characters and cmd.exe metacharacters before mklink invocation."""
+    if (
+        not isinstance(raw_path, str)
+        or not raw_path.strip()
+        or has_control_chars(raw_path)
+        or any(ch in _UNSAFE_CMD_CHARS for ch in raw_path)
+    ):
+        raise ValueError(f"Rejected {label} path containing forbidden control or shell metacharacters.")
+    return os.path.abspath(raw_path)
+
 
 def create_directory_junction(link_path: str, target_path: str) -> Dict[str, Any]:
     """Create an NTFS directory junction using Windows mklink /J command."""
-    abs_link = os.path.abspath(link_path)
-    abs_target = os.path.abspath(target_path)
+    try:
+        abs_link = _validate_safe_junction_path(link_path, "link_path")
+        abs_target = _validate_safe_junction_path(target_path, "target_path")
+    except ValueError as exc:
+        return {"status": "error", "message": sanitize_command_string(str(exc))}
 
     if not os.path.isdir(abs_target):
         return {
             "status": "error",
-            "message": f"Target directory does not exist: {abs_target}",
+            "message": sanitize_command_string(f"Target directory does not exist: {abs_target}"),
+        }
+    if os.path.lexists(abs_link):
+        return {
+            "status": "error",
+            "message": sanitize_command_string(f"Link path already exists: {abs_link}"),
         }
 
     is_win = platform.system().lower() == "windows"
     if is_win:
         cmd = ["cmd.exe", "/c", "mklink", "/J", abs_link, abs_target]
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
             success = res.returncode == 0 and os.path.exists(abs_link)
             return {
                 "status": "success" if success else "failed",
-                "link": abs_link,
-                "target": abs_target,
-                "stdout": res.stdout.strip(),
-                "stderr": res.stderr.strip(),
+                "link": sanitize_command_string(abs_link),
+                "target": sanitize_command_string(abs_target),
+                "stdout": sanitize_command_string(res.stdout.strip()),
+                "stderr": sanitize_command_string(res.stderr.strip()),
                 "exit_code": res.returncode,
             }
         except Exception as exc:
-            return {"status": "error", "message": str(exc)}
+            return {"status": "error", "message": sanitize_command_string(str(exc))}
     else:
         # Cross-platform symlink fallback
         try:
             os.symlink(abs_target, abs_link, target_is_directory=True)
             return {
                 "status": "success",
-                "link": abs_link,
-                "target": abs_target,
+                "link": sanitize_command_string(abs_link),
+                "target": sanitize_command_string(abs_target),
                 "note": "Created directory symlink on POSIX platform",
             }
         except Exception as exc:
-            return {"status": "error", "message": str(exc)}
+            return {"status": "error", "message": sanitize_command_string(str(exc))}
 
 
 def list_junctions_in_directory(root_dir: str) -> List[Dict[str, str]]:
@@ -55,31 +80,32 @@ def list_junctions_in_directory(root_dir: str) -> List[Dict[str, str]]:
     abs_root = os.path.abspath(root_dir)
 
     try:
-        for entry in os.scandir(abs_root):
-            try:
-                if entry.is_dir():
-                    stat_info = entry.stat(follow_symlinks=False)
-                    # Check reparse point flag on Windows if available (st_file_attributes)
-                    is_junction = False
-                    if hasattr(stat_info, "st_file_attributes"):
-                        # FILE_ATTRIBUTE_REPARSE_POINT = 0x400
-                        is_junction = bool(stat_info.st_file_attributes & 0x400)
-                    elif entry.is_symlink():
-                        is_junction = True
+        with os.scandir(abs_root) as entries:
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        stat_info = entry.stat(follow_symlinks=False)
+                        # Check reparse point flag on Windows if available (st_file_attributes)
+                        is_junction = False
+                        if hasattr(stat_info, "st_file_attributes") and (stat_info.st_file_attributes & 0x400):
+                            reparse_tag = getattr(stat_info, "st_reparse_tag", 0)
+                            is_junction = reparse_tag in (0, 0xA0000003, 0xA000000C)
+                        elif entry.is_symlink():
+                            is_junction = True
 
-                    if is_junction:
-                        target = ""
-                        try:
-                            target = os.readlink(entry.path)
-                        except OSError:
-                            pass
-                        results.append({
-                            "name": entry.name,
-                            "path": entry.path,
-                            "target": target,
-                        })
-            except (OSError, PermissionError):
-                continue
+                        if is_junction:
+                            target = ""
+                            try:
+                                target = os.readlink(entry.path)
+                            except OSError:
+                                pass
+                            results.append({
+                                "name": entry.name,
+                                "path": sanitize_command_string(entry.path),
+                                "target": sanitize_command_string(target),
+                            })
+                except (OSError, PermissionError):
+                    continue
     except (OSError, PermissionError):
         pass
 
@@ -99,26 +125,32 @@ def execute_ntfs_junction_manager(
         return create_directory_junction(link_path, target_path)
 
     elif action == "verify":
-        if not link_path:
-            return {"status": "error", "message": "link_path is required for verification"}
+        if not isinstance(link_path, str) or not link_path.strip() or has_control_chars(link_path):
+            return {"status": "error", "message": "link_path must be a clean string without control characters"}
         abs_link = os.path.abspath(link_path)
         exists = os.path.exists(abs_link)
         is_dir = os.path.isdir(abs_link)
         return {
             "status": "success",
-            "path": abs_link,
+            "path": sanitize_command_string(abs_link),
             "exists": exists,
             "is_directory": is_dir,
         }
 
-    else:
-        # Default action: list
+    elif action == "list":
+        if not isinstance(scan_dir, str) or not scan_dir.strip() or has_control_chars(scan_dir):
+            return {"status": "error", "message": "scan_dir must be a clean string without control characters"}
         junctions = list_junctions_in_directory(scan_dir)
         return {
             "status": "success",
-            "scan_dir": os.path.abspath(scan_dir),
+            "scan_dir": sanitize_command_string(os.path.abspath(scan_dir)),
             "junctions_found": len(junctions),
             "junctions": junctions,
+        }
+    else:
+        return {
+            "status": "error",
+            "message": f"Unsupported action: {action!r}. Choose 'list', 'create', or 'verify'.",
         }
 
 
@@ -159,7 +191,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"Scanned {result.get('scan_dir')}: Found {result.get('junctions_found')} junction(s)")
         return 0
     except Exception as exc:
-        sys.stderr.write(f"Junction manager error: {exc}\n")
+        sys.stderr.write(f"Junction manager error: {sanitize_command_string(str(exc))}\n")
         return 1
 
 

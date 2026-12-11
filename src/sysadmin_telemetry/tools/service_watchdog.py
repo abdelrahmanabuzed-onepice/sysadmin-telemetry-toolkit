@@ -7,14 +7,14 @@ import subprocess
 import sys
 from typing import Any, Dict, List, Optional
 
-from sysadmin_telemetry.tools._privacy import sanitize_command_string
+from sysadmin_telemetry.tools._privacy import has_control_chars, sanitize_command_string
 
 _SAFE_SERVICE_NAME_RE = re.compile(r"\A[A-Za-z0-9_.$-]{1,256}\Z")
 
 
 def validate_service_name(service_name: str) -> str:
-    """Validate Windows service name against control chars, switches, and spaces."""
-    if not service_name or any(ch in service_name for ch in ("\r", "\n", "\x00")):
+    """Validate Windows service name against non-str inputs, control chars, switches, and spaces."""
+    if not isinstance(service_name, str) or not service_name or has_control_chars(service_name):
         raise ValueError(f"Invalid service name: {service_name!r}")
     clean = service_name.strip()
     if not clean or clean.startswith("-") or not _SAFE_SERVICE_NAME_RE.match(clean):
@@ -30,6 +30,8 @@ def query_windows_service(service_name: str) -> Dict[str, Any]:
             ["sc", "query", safe_name],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )
@@ -66,6 +68,8 @@ def restart_windows_service(service_name: str) -> Dict[str, Any]:
             ["net", "stop", safe_name],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             check=False,
         )
@@ -73,6 +77,8 @@ def restart_windows_service(service_name: str) -> Dict[str, Any]:
             ["net", "start", safe_name],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             check=False,
         )
@@ -98,6 +104,10 @@ def execute_service_watchdog(
 ) -> Dict[str, Any]:
     """Execute service health watchdog across specified services or default system daemons."""
     is_win = platform.system().lower() == "windows"
+    if service_names is not None and (
+        isinstance(service_names, (str, bytes)) or not isinstance(service_names, (list, tuple, set))
+    ):
+        raise ValueError("service_names must be a sequence of service name strings.")
     target_services = service_names or (["Spooler", "wuauserv", "EventLog"] if is_win else ["cron", "sshd"])
 
     service_results: List[Dict[str, Any]] = []
@@ -168,9 +178,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Watchdog Status: {result['status'].upper()} ({result['healthy_count']}/{result['total_monitored']} operational)")
         for s in result["services"]:
             print(f"  - {s['name']}: {s.get('state', 'UNKNOWN')}")
-        return 0
+        # Exit code must carry the verdict: 0 only for a confirmed healthy host.
+        return {"healthy": 0, "degraded": 1}.get(result["status"], 2)
     except Exception as exc:
-        sys.stderr.write(f"Watchdog failure: {exc}\n")
+        sys.stderr.write(f"Watchdog failure: {sanitize_command_string(str(exc))}\n")
         return 1
 
 

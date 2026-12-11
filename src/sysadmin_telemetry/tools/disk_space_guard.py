@@ -2,21 +2,41 @@
 
 import argparse
 import hashlib
+import math
 import os
 import shutil
+import stat as stat_mod
 import sys
 from typing import Any, Dict, List, Optional
 
+from sysadmin_telemetry.tools._privacy import (
+    has_control_chars,
+    has_symlink_or_reparse_ancestor,
+    is_symlink_or_reparse,
+    sanitize_command_string,
+    verify_open_regular_handle,
+    verify_regular_file_lstat,
+)
+
+
+def _is_reparse_or_symlink_path(full_path: str) -> bool:
+    """Return True if *full_path* is a symlink or NTFS junction/reparse point."""
+    return is_symlink_or_reparse(full_path)
+
 
 def hash_file_sha256(path: str, chunk_size: int = 65536) -> Optional[str]:
-    """Compute SHA-256 hash of a file efficiently in streaming chunks."""
+    """Compute SHA-256 hash of a regular, non-symlink file efficiently in streaming chunks."""
+    if _is_reparse_or_symlink_path(path) or has_symlink_or_reparse_ancestor(path):
+        return None
     hasher = hashlib.sha256()
     try:
+        pre_stat = verify_regular_file_lstat(path)
         with open(path, "rb") as f:
+            verify_open_regular_handle(path, f, pre_stat)
             while chunk := f.read(chunk_size):
                 hasher.update(chunk)
         return hasher.hexdigest()
-    except (OSError, PermissionError):
+    except (OSError, PermissionError, ValueError):
         return None
 
 
@@ -27,12 +47,28 @@ def execute_disk_space_guard(
     max_scan_depth: int = 5,
 ) -> Dict[str, Any]:
     """Scan disk mounts, detect high-capacity files exceeding threshold, and locate duplicates."""
+    if (
+        isinstance(size_threshold_mb, bool)
+        or not isinstance(size_threshold_mb, (int, float))
+        or not math.isfinite(size_threshold_mb)
+        or size_threshold_mb < 0
+    ):
+        raise ValueError(f"size_threshold_mb must be a non-negative finite number: {size_threshold_mb!r}")
+    if not isinstance(target_path, str) or not target_path.strip() or has_control_chars(target_path):
+        raise ValueError("target_path must be a non-empty valid directory path without control characters.")
+    if isinstance(max_scan_depth, bool) or not isinstance(max_scan_depth, int) or max_scan_depth < 0 or max_scan_depth > 64:
+        raise ValueError(f"max_scan_depth must be an integer between 0 and 64: {max_scan_depth!r}")
+
     target_dir = os.path.abspath(target_path)
+    if _is_reparse_or_symlink_path(target_dir) or has_symlink_or_reparse_ancestor(target_dir):
+        raise ValueError(sanitize_command_string(f"Refusing symlink/reparse root directory: {target_dir}"))
+    if not os.path.isdir(target_dir):
+        raise FileNotFoundError(sanitize_command_string(f"Target directory not found: {target_dir}"))
     threshold_bytes = int(size_threshold_mb * 1024 * 1024)
 
     total_b, used_b, free_b = shutil.disk_usage(target_dir)
     disk_metrics = {
-        "mount_path": target_dir,
+        "mount_path": sanitize_command_string(target_dir),
         "total_gb": round(total_b / (1024**3), 2),
         "used_gb": round(used_b / (1024**3), 2),
         "free_gb": round(free_b / (1024**3), 2),
@@ -45,20 +81,27 @@ def execute_disk_space_guard(
     target_depth = target_dir.rstrip(os.path.sep).count(os.path.sep)
 
     for root, dirs, files in os.walk(target_dir, followlinks=False):
-        current_depth = root.count(os.path.sep) - target_depth
+        current_depth = root.rstrip(os.path.sep).count(os.path.sep) - target_depth
         if current_depth >= max_scan_depth:
             dirs[:] = []
+        else:
+            dirs[:] = [d for d in dirs if not _is_reparse_or_symlink_path(os.path.join(root, d))]
         if current_depth > max_scan_depth:
             continue
 
         for fname in files:
             fpath = os.path.join(root, fname)
             try:
-                stat = os.stat(fpath)
-                fsize = stat.st_size
+                if _is_reparse_or_symlink_path(fpath):
+                    continue
+                stat_info = os.lstat(fpath)
+                st_mode = getattr(stat_info, "st_mode", 0)
+                if st_mode and not stat_mod.S_ISREG(st_mode):
+                    continue
+                fsize = stat_info.st_size
                 if fsize >= threshold_bytes:
                     large_files.append({
-                        "path": fpath,
+                        "path": sanitize_command_string(fpath),
                         "size_bytes": fsize,
                         "size_mb": round(fsize / (1024 * 1024), 2),
                     })
@@ -75,6 +118,8 @@ def execute_disk_space_guard(
                 continue
             hashes: Dict[str, List[str]] = {}
             for cand in candidates:
+                if _is_reparse_or_symlink_path(cand) or has_symlink_or_reparse_ancestor(cand):
+                    continue
                 cand_hash = hash_file_sha256(cand)
                 if cand_hash:
                     hashes.setdefault(cand_hash, []).append(cand)
@@ -83,7 +128,7 @@ def execute_disk_space_guard(
                     duplicate_sets.append({
                         "sha256": hval,
                         "size_bytes": size,
-                        "files": match_list,
+                        "files": [sanitize_command_string(m) for m in match_list],
                         "wasted_bytes": size * (len(match_list) - 1),
                     })
 
@@ -145,7 +190,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Duplicate file clusters detected: {result['duplicate_sets_count']}")
         return 0
     except Exception as exc:
-        sys.stderr.write(f"Disk guard error: {exc}\n")
+        sys.stderr.write(f"Disk guard error: {sanitize_command_string(str(exc))}\n")
         return 1
 
 

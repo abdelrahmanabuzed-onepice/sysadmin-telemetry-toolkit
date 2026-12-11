@@ -11,7 +11,11 @@ import socket
 import sys
 from typing import Any, Dict, List, Optional
 
-from sysadmin_telemetry.tools._privacy import sanitize_command_string
+from sysadmin_telemetry.tools._privacy import (
+    atomic_write_text,
+    sanitize_command_string,
+    validate_safe_output_path,
+)
 
 _SECRET_VALUE_RE = re.compile(
     r"(?:"
@@ -23,12 +27,13 @@ _SECRET_VALUE_RE = re.compile(
     r"|nvapi-[A-Za-z0-9_-]{12,}"
     r"|hf_[A-Za-z0-9_-]{12,}"
     r"|csk-[A-Za-z0-9_-]{12,}"
-    r"|SG\.[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]{12,})?"
+    r"|SG\.(?:[A-Za-z0-9_-]{12,}(?:\.[A-Za-z0-9_-]+)?|[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,})"
     r"|gh[pousr]_[A-Za-z0-9_-]{12,}"
     r"|github_pat_[A-Za-z0-9_]{12,}"
     r"|xox[abprs]-[A-Za-z0-9-]{10,}"
-    r"|Bearer\s+[A-Za-z0-9._-]{12,}"
-    r"|https?://[^:@/\s]+:[^@/\s]+@"
+    r"|(?i:(?<!-)\bBearer\s+[A-Za-z0-9._\-~+/=]{10,})"
+    r"|(?i:(?<!-)\b(?:Basic|Token|ApiKey|Api-Key)\s+(?-i:[A-Za-z0-9._\-~+/=]*(?:[\d_~+/=]|[a-z][A-Z]|[A-Z]{2,}[a-z0-9])|[A-Za-z0-9]{12,}))"
+    r"|(?:https?|postgres(?:ql)?|mysql|redis|amqps?|socks[45][ah]?|smtps?|imaps?|ldap)://[^:@/\s]*:[^@/\s]+@"
     r")"
 )
 
@@ -37,7 +42,7 @@ def redact_sensitive_value(key: str, val: str) -> str:
     """Mask potential secrets, usernames, Windows/Linux user paths, and public IPv4/IPv6 in env vars."""
     key_upper = key.upper()
     sensitive_tokens = ["PASS", "SECRET", "TOKEN", "KEY", "AUTH", "CREDENTIAL", "PRIVATE", "USERNAME"]
-    if any(tok in key_upper for tok in sensitive_tokens):
+    if key_upper in {"USER", "LOGNAME"} or any(tok in key_upper for tok in sensitive_tokens):
         return "********"
     if _SECRET_VALUE_RE.search(val):
         return "********"
@@ -49,6 +54,9 @@ def execute_env_diagnostic_collector(
     redact_secrets: bool = True,
 ) -> Dict[str, Any]:
     """Collect system runtime environment, hardware platform, and sanitized variables."""
+    if output_file is not None:
+        validate_safe_output_path(output_file, label="output_file")
+
     env_vars: Dict[str, str] = {}
     for k, v in os.environ.items():
         env_vars[k] = redact_sensitive_value(k, v) if redact_secrets else v
@@ -60,7 +68,7 @@ def execute_env_diagnostic_collector(
             "release": platform.release(),
             "version": platform.version(),
             "machine": platform.machine(),
-            "node": socket.gethostname(),
+            "node": sanitize_command_string(socket.gethostname()) if redact_secrets else socket.gethostname(),
         },
         "python": {
             "version": platform.python_version(),
@@ -73,9 +81,12 @@ def execute_env_diagnostic_collector(
     }
 
     if output_file:
-        os.makedirs(os.path.dirname(os.path.abspath(output_file)), exist_ok=True)
-        with open(output_file, "w", encoding="utf-8") as f:
-            json.dump(diagnostic_payload, f, indent=2)
+        atomic_write_text(
+            output_file,
+            json.dumps(diagnostic_payload, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+            newline="",
+        )
 
     return {
         "status": "success",

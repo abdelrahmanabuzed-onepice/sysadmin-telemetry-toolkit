@@ -7,6 +7,7 @@ import base64
 import binascii
 import csv
 import io
+import math
 import platform
 import re
 import subprocess
@@ -15,17 +16,28 @@ from typing import Any, Dict, List, Optional
 
 from sysadmin_telemetry.tools._privacy import sanitize_command_string
 
-_CARET_ESCAPE_RE = re.compile(r"\^([A-Za-z0-9_.:/\\-])")
+_CARET_ESCAPE_RE = re.compile(r"\^([A-Za-z0-9_.:/\\=-])")
 _PS_ENC_RE = re.compile(
-    r"(?i)(?:^|\s)-(?:e|en|enc|enco|encodedcommand)\s+[\"']?([A-Za-z0-9+/]{8,}={0,2})[\"']?"
+    r"(?i)(?:^|\s)-(?:e|ec|en(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)(?:\s+|[=:])[\"']?([A-Za-z0-9+/]{8,}={0,2})[\"']?"
 )
 
 
 def _normalize_obfuscated_cmdline(text: str) -> str:
-    if not text:
+    if not isinstance(text, str) or not text:
         return ""
     cleaned = _CARET_ESCAPE_RE.sub(r"\1", text)
-    return re.sub(r"`(?![nrt0`\"'abfv])([A-Za-z_])", r"\1", cleaned)
+    cleaned = re.sub(r"`(.)", r"\1", cleaned)
+    return cleaned.replace('""', "").replace("''", "")
+
+
+def _safe_mem_mb(raw_val: Any) -> float:
+    if isinstance(raw_val, bool):
+        return 0.0
+    try:
+        val = float(raw_val or 0.0)
+    except (ValueError, TypeError):
+        return 0.0
+    return val if math.isfinite(val) and val >= 0.0 else 0.0
 
 
 def _decode_single_ps_stage(cmdline: str) -> Optional[str]:
@@ -56,8 +68,10 @@ def _decode_single_ps_stage(cmdline: str) -> Optional[str]:
 
 def _decode_encoded_ps(cmdline: str, max_depth: int = 3) -> Optional[str]:
     """Decode single or nested Base64 PowerShell -EncodedCommand payloads safely."""
+    if not isinstance(cmdline, str) or not cmdline:
+        return None
     stages: List[str] = []
-    current = cmdline or ""
+    current = cmdline
     for _ in range(max_depth):
         decoded = _decode_single_ps_stage(current)
         if not decoded or decoded in stages:
@@ -113,16 +127,29 @@ def execute_process_sentinel(
     processes_override: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Scan process table, inspect obfuscated/encoded command lines, and flag anomalies honestly."""
+    if (
+        isinstance(mem_mb_threshold, bool)
+        or not isinstance(mem_mb_threshold, (int, float))
+        or not math.isfinite(mem_mb_threshold)
+        or mem_mb_threshold < 0
+    ):
+        raise ValueError("mem_mb_threshold must be a non-negative finite number.")
     is_win = platform.system().lower() == "windows"
     default_anomalies = [
         "mimikatz", "netcat", "nc.exe", "procdump", "pwdump",
-        "powershell -enc", "powershell.exe -enc", "cmd.exe /c powershell",
+        "powershell -enc", "powershell -ec", "powershell.exe -enc", "powershell.exe -ec", "cmd.exe /c powershell",
         "vssadmin delete shadows", "set-mppreference", "certutil -urlcache",
         "mshta http", "bitsadmin /transfer", "wevtutil cl", "clear-eventlog",
         "ntdsutil", "netsh advfirewall", "comsvcs.dll", "minidump",
         "commandlineeventconsumer", "bcdedit", "lsass", "sekurlsa",
         "filtertoconsumerbinding", "ms-appinstaller:", "ms-msdt:",
-        "frombase64string", "add-mppreference",
+        "frombase64string", "add-mppreference", "wbadmin",
+        "disablerealtimemonitoring", "disableioavprotection", "disablearchivescanning",
+        "amsiinitfailed", "amsiutils", "amsiscanbuffer", "set-executionpolicy bypass",
+        "regsvr32", "msbuild", "wmic process call create", "installutil", "odbcconf",
+        "pcalua", "mavinject", "syncappvpublishingserver",
+        "stop-service windefend", "sc stop windefend", "msmpeng.exe",
+        "netsh interface portproxy", "ms-cxh:", "ms-officecmd:", "search-ms:",
     ]
     patterns = [p.lower() for p in (suspicious_patterns or default_anomalies)]
 
@@ -136,11 +163,21 @@ def execute_process_sentinel(
         processes = []
         telemetry_source = "unavailable"
 
+    telemetry_available = processes_override is not None or bool(processes)
+    status = "success" if telemetry_available else "unavailable"
+    reason: Optional[str] = None
+    if not telemetry_available:
+        reason = (
+            f"Process table could not be read on {platform.system()}: tasklist is Windows-only "
+            "and no processes_override was supplied. Zero processes scanned means no data was "
+            "collected, not that the host is clean."
+        )
+
     high_memory_processes: List[Dict[str, Any]] = []
     anomalous_processes: List[Dict[str, Any]] = []
 
     for p in processes:
-        mem_mb = float(p.get("mem_mb") or 0.0)
+        mem_mb = _safe_mem_mb(p.get("mem_mb"))
         image_raw = str(p.get("image") or "")
         cmdline_raw = str(p.get("command_line") or p.get("cmdline") or "")
         decoded_ps = _decode_encoded_ps(cmdline_raw) if cmdline_raw else None
@@ -171,13 +208,14 @@ def execute_process_sentinel(
             flagged_proc["matched_patterns"] = matched
             anomalous_processes.append(flagged_proc)
 
-    high_memory_processes.sort(key=lambda x: float(x.get("mem_mb") or 0.0), reverse=True)
+    high_memory_processes.sort(key=lambda x: _safe_mem_mb(x.get("mem_mb")), reverse=True)
 
     return {
-        "status": "success",
+        "status": status,
         "platform": platform.system(),
         "telemetry_source": telemetry_source,
-        "telemetry_available": bool(processes),
+        "telemetry_available": telemetry_available,
+        "reason": reason,
         "total_processes_scanned": len(processes),
         "high_memory_count": len(high_memory_processes),
         "high_memory_processes": high_memory_processes[:20],
@@ -216,6 +254,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             mem_mb_threshold=args.mem_threshold,
             suspicious_patterns=args.suspicious,
         )
+        if result["status"] != "success":
+            sys.stderr.write(f"Process sentinel: {result['status'].upper()} - {result.get('reason')}\n")
+            sys.stderr.write("No process findings reported: nothing was scanned.\n")
+            return 2
         print(f"Total Processes Scanned: {result['total_processes_scanned']}")
         print(f"Processes Exceeding {args.mem_threshold} MB: {result['high_memory_count']}")
         print(f"Anomalous Indicators: {result['anomalous_count']}")

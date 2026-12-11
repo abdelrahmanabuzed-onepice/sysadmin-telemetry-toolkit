@@ -18,18 +18,19 @@ from sysadmin_telemetry.tools._privacy import sanitize_command_string
 
 logger = logging.getLogger(__name__)
 
-_CARET_ESCAPE_RE = re.compile(r"\^([A-Za-z0-9_.:/\\-])")
+_CARET_ESCAPE_RE = re.compile(r"\^([A-Za-z0-9_.:/\\=-])")
 _PS_ENC_RE = re.compile(
-    r"(?i)(?:^|\s)-(?:e|en|enc|enco|encodedcommand)\s+[\"']?([A-Za-z0-9+/]{8,}={0,2})[\"']?"
+    r"(?i)(?:^|\s)-(?:e|ec|en(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)(?:\s+|[=:])[\"']?([A-Za-z0-9+/]{8,}={0,2})[\"']?"
 )
 
 
 def _normalize_obfuscated_action(text: str) -> str:
-    """Strip CMD caret (^) and PowerShell backtick (`) obfuscation escapes safely."""
+    """Strip CMD caret (^), empty quotes (\"\"/''), and PowerShell backtick (`) obfuscation escapes safely."""
     if not text:
         return ""
     cleaned = _CARET_ESCAPE_RE.sub(r"\1", text)
-    return re.sub(r"`(?![nrt0`\"'abfv])([A-Za-z_])", r"\1", cleaned)
+    cleaned = re.sub(r"`(.)", r"\1", cleaned)
+    return cleaned.replace('""', "").replace("''", "")
 
 _FALLBACK_TASKS: List[Dict[str, str]] = [
     {
@@ -47,13 +48,15 @@ _FALLBACK_TASKS: List[Dict[str, str]] = [
 ]
 
 _HIGH_RISK_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(?i)(?:^|\s)-(?:enc|encodedcommand)\b"), "Executes Base64-encoded PowerShell payload"),
-    (re.compile(r"(?i)\b(?:mshta|rundll32|regsvr32|certutil|bitsadmin|forfiles|pcalua|installutil|odbcconf)\b"), "Invokes LOLBin execution proxy"),
+    (re.compile(r"(?i)(?:^|\s)-(?:ec|en(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)\b"), "Executes Base64-encoded PowerShell payload"),
+    (re.compile(r"(?i)\b(?:mshta|rundll32|regsvr32|certutil|bitsadmin|forfiles|pcalua|installutil|odbcconf|msbuild|csc|mavinject|syncappvpublishingserver|wmic(?:\.exe)?\s+process\s+call\s+create)\b"), "Invokes LOLBin execution proxy"),
     (re.compile(r"(?i)\b(?:iex|invoke-expression|downloadstring|downloadfile|invoke-webrequest|invoke-restmethod|iwr|irm|frombase64string)\b"), "Contains dynamic download/eval cradle"),
-    (re.compile(r"(?i)\b(?:vssadmin(?:\.exe)?\s+delete\s+shadows|wbadmin(?:\.exe)?\s+delete\s+catalog|bcdedit(?:\.exe)?\s+[^\r\n]*\brecoveryenabled\s+no|Set-MpPreference\s+[^\r\n]*-Disable(?:Realtime|Behavior|IOAV)Monitoring|Add-MpPreference\s+[^\r\n]*-Exclusion(?:Path|Process)|wevtutil(?:\.exe)?\s+cl\b|Clear-EventLog\b|netsh(?:\.exe)?\s+advfirewall\s+[^\r\n]*state\s+off\b)\b"), "Attempts Defender/shadow-copy/audit defense tamper"),
+    (re.compile(r"(?i)\b(?:vssadmin(?:\.exe)?\s+delete\s+shadows|wbadmin(?:\.exe)?\s+delete\s+catalog|bcdedit(?:\.exe)?\s+[^\r\n]*\brecoveryenabled\s+no|Set-MpPreference\s+[^\r\n]*-Disable(?:RealtimeMonitoring|BehaviorMonitoring|IOAVMonitoring|IOAVProtection|ArchiveScanning|ScriptScanning|IntrusionPreventionSystem|EmailScanning)|Add-MpPreference\s+[^\r\n]*-Exclusion(?:Path|Extension|Process|IpAddress)|Stop-Service\s+[^\r\n]*WinDefend|sc(?:\.exe)?\s+(?:stop|config)\s+WinDefend|taskkill(?:\.exe)?\s+[^\r\n]*MsMpEng\.exe|reg(?:\.exe)?\s+(?:add|delete)\s+[^\r\n]*(?:\\Windows\s+Defender[^\r\n]*(?:DisableRealtimeMonitoring|DisableAntiSpyware|DisableBehaviorMonitoring|DisableIOAVProtection|DisableArchiveScanning|DisableScriptScanning|TamperProtection)|\\Control\\Lsa[^\r\n]*RunAsPPL|\\WDigest[^\r\n]*UseLogonCredential)|Set-ItemProperty[^\r\n]*(?:\\Windows\s+Defender[^\r\n]*(?:DisableRealtimeMonitoring|DisableAntiSpyware|DisableBehaviorMonitoring|DisableIOAVProtection|DisableScriptScanning|TamperProtection)|\\Control\\Lsa[^\r\n]*RunAsPPL|\\WDigest[^\r\n]*UseLogonCredential)|wevtutil(?:\.exe)?\s+cl\b|Clear-EventLog\b|netsh(?:\.exe)?\s+advfirewall\s+[^\r\n]*state\s+off\b)"), "Attempts Defender/shadow-copy/audit defense tamper"),
+    (re.compile(r"(?i)\b(?:amsiInitFailed|AmsiUtils|AmsiScanBuffer|Set-ExecutionPolicy\s+(?:Unrestricted|Bypass))\b"), "Attempts AMSI bypass or execution policy weakening"),
+    (re.compile(r"(?i)\b(?:netsh(?:\.exe)?\s+interface\s+portproxy\s+add\b|(?:chisel|plink|nc|ncat|socat)(?:\.exe)?\b[^\r\n]*(?:\s-[RLel]\s|\bEXEC:))"), "Invokes covert port-proxy, tunnel, or reverse shell"),
     (re.compile(r"(?i)(?:\bprocdump(?:64)?(?:\.exe)?\b[^\r\n]*\blsass\b|\brundll32(?:\.exe)?\b[^\r\n]*\bcomsvcs\.dll\b[^\r\n]*\bminidump\b|\bsekurlsa::|\bmimikatz\b|\bntdsutil(?:\.exe)?\s+[^\r\n]*\bifm\b|\breg(?:\.exe)?\s+save\s+hklm[\\/](?:sam|system|security)\b)"), "Attempts LSASS/SAM credential dumping"),
     (re.compile(r"(?i)(?:CommandLineEventConsumer|FilterToConsumerBinding|__EventFilter)"), "Installs WMI event-subscription persistence"),
-    (re.compile(r"(?i)(?:https?://|ms-appinstaller:|ms-msdt:)"), "References external or unsafe URI target in task action"),
+    (re.compile(r"(?i)(?:https?://|ms-appinstaller:|ms-msdt:|ms-cxh:|ms-cxh-full:|ms-officecmd:|search-ms:)"), "References external or unsafe URI target in task action"),
 )
 
 _MEDIUM_RISK_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
@@ -80,7 +83,7 @@ def query_windows_scheduled_tasks() -> List[Dict[str, str]]:
             return []
 
         tasks: List[Dict[str, str]] = []
-        reader = csv.DictReader(io.StringIO(proc.stdout))
+        reader = csv.DictReader(io.StringIO(proc.stdout.lstrip("\ufeff")))
         for row in reader:
             task_name = (row.get("TaskName") or "").strip()
             if not task_name or task_name == "TaskName":
@@ -171,21 +174,41 @@ def execute_scheduled_task_inspector(
     flag_suspicious: bool = True,
     tasks_override: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
-    """Audit scheduled tasks for LOLBin persistence, encoded payloads, and unverified binaries."""
-    is_win = platform.system().lower() == "windows"
+    """Audit scheduled tasks without fabricating Windows fallback tasks on unsupported hosts."""
+    system_name = platform.system()
+    is_win = system_name.lower() == "windows"
+    reason: Optional[str] = None
+
     if tasks_override is not None:
         raw_tasks = tasks_override
         task_source = "custom_input"
+        telemetry_available = True
+        status = "success"
+    elif is_win:
+        raw_tasks = query_windows_scheduled_tasks()
+        if raw_tasks:
+            task_source = "live_schtasks"
+            telemetry_available = True
+            status = "success"
+        else:
+            raw_tasks = []
+            task_source = "unavailable"
+            telemetry_available = False
+            status = "unavailable"
+            reason = "Scheduled tasks could not be read via schtasks on this host."
     else:
-        raw_tasks = query_windows_scheduled_tasks() if is_win else []
-        task_source = "live_schtasks" if raw_tasks else "fallback_sample"
-        if not raw_tasks:
-            raw_tasks = list(_FALLBACK_TASKS)
+        raw_tasks = []
+        task_source = "unavailable"
+        telemetry_available = False
+        status = "unsupported_platform"
+        reason = (
+            f"Windows schtasks enumeration is Windows-only; no scheduled tasks can be read on {system_name}."
+        )
 
     sanitized_tasks: List[Dict[str, str]] = []
     for t in raw_tasks:
         sanitized_tasks.append({
-            "name": t.get("name", ""),
+            "name": sanitize_command_string(t.get("name", "")),
             "action": sanitize_command_string(t.get("action", "")),
             "status": t.get("status", ""),
             "next_run": t.get("next_run", ""),
@@ -220,10 +243,12 @@ def execute_scheduled_task_inspector(
                 suspicious_tasks.append(entry_obj)
 
     return {
-        "status": "success",
-        "platform": platform.system(),
+        "status": status,
+        "platform": system_name,
         "task_source": task_source,
+        "telemetry_available": telemetry_available,
         "schtasks_available": task_source == "live_schtasks",
+        "reason": reason,
         "total_tasks_audited": len(filtered_tasks),
         "suspicious_count": len(suspicious_tasks),
         "suspicious_tasks": suspicious_tasks,
@@ -255,6 +280,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             filter_keyword=args.filter,
             flag_suspicious=args.flag_suspicious,
         )
+        if result["status"] != "success":
+            sys.stderr.write(f"Task inspector: {result['status'].upper()} - {result.get('reason')}\n")
+            sys.stderr.write("No scheduled tasks were audited.\n")
+            return 2
         print(f"Total Tasks Audited: {result['total_tasks_audited']} (Source: {result['task_source']})")
         print(f"Suspicious Tasks Flagged: {result['suspicious_count']}")
         for item in result["suspicious_tasks"]:

@@ -7,10 +7,15 @@ import logging
 import os
 import platform
 import re
+import stat as stat_mod
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
-from sysadmin_telemetry.tools._privacy import sanitize_command_string
+from sysadmin_telemetry.tools._privacy import (
+    has_symlink_or_reparse_ancestor,
+    is_symlink_or_reparse,
+    sanitize_command_string,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -20,13 +25,17 @@ except ImportError:
     winreg = None  # type: ignore
 
 _AUTORUN_RULES: Tuple[Tuple[re.Pattern[str], str, str], ...] = (
-    (re.compile(r"(?i)(?:^|\s)-(?:enc|encodedcommand)\b"), "HIGH", "Executes Base64-encoded PowerShell payload"),
-    (re.compile(r"(?i)\b(?:mshta|rundll32|regsvr32|certutil|bitsadmin|forfiles|pcalua|wmic(?:\.exe)?\s+process\s+call\s+create)\b"), "HIGH", "Invokes LOLBin persistence proxy"),
+    (re.compile(r"(?i)(?:^|\s)-(?:ec|en(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)\b"), "HIGH", "Executes Base64-encoded PowerShell payload"),
+    (re.compile(r"(?i)\b(?:mshta|rundll32|regsvr32|certutil|bitsadmin|forfiles|pcalua|installutil|odbcconf|msbuild|csc|mavinject|syncappvpublishingserver|wmic(?:\.exe)?\s+process\s+call\s+create)\b"), "HIGH", "Invokes LOLBin persistence proxy"),
     (re.compile(r"(?i)\b(?:iex|invoke-expression|downloadstring|downloadfile|invoke-webrequest|invoke-restmethod|iwr|irm|frombase64string)\b"), "HIGH", "Contains dynamic download/eval cradle"),
-    (re.compile(r"(?i)\b(?:Set-MpPreference\s+[^\r\n]*-Disable(?:Realtime|Behavior|IOAV)Monitoring|Add-MpPreference\s+[^\r\n]*-Exclusion(?:Path|Process)|vssadmin(?:\.exe)?\s+delete\s+shadows|wbadmin(?:\.exe)?\s+delete\s+catalog|bcdedit(?:\.exe)?\s+[^\r\n]*\brecoveryenabled\s+no|wevtutil(?:\.exe)?\s+cl\b|Clear-EventLog\b|netsh(?:\.exe)?\s+advfirewall\s+[^\r\n]*state\s+off\b)\b"), "HIGH", "Attempts Defender/shadow-copy/audit defense tamper"),
+    (re.compile(r"(?i)\b(?:Set-MpPreference\s+[^\r\n]*-Disable(?:RealtimeMonitoring|BehaviorMonitoring|IOAVMonitoring|IOAVProtection|ArchiveScanning|ScriptScanning|IntrusionPreventionSystem|EmailScanning)|Add-MpPreference\s+[^\r\n]*-Exclusion(?:Path|Extension|Process|IpAddress)|Stop-Service\s+[^\r\n]*WinDefend|sc(?:\.exe)?\s+(?:stop|config)\s+WinDefend|taskkill(?:\.exe)?\s+[^\r\n]*MsMpEng\.exe|reg(?:\.exe)?\s+(?:add|delete)\s+[^\r\n]*(?:\\Windows\s+Defender[^\r\n]*(?:DisableRealtimeMonitoring|DisableAntiSpyware|DisableBehaviorMonitoring|DisableIOAVProtection|DisableArchiveScanning|DisableScriptScanning|TamperProtection)|\\Control\\Lsa[^\r\n]*RunAsPPL|\\WDigest[^\r\n]*UseLogonCredential)|Set-ItemProperty[^\r\n]*(?:\\Windows\s+Defender[^\r\n]*(?:DisableRealtimeMonitoring|DisableAntiSpyware|DisableBehaviorMonitoring|DisableIOAVProtection|DisableScriptScanning|TamperProtection)|\\Control\\Lsa[^\r\n]*RunAsPPL|\\WDigest[^\r\n]*UseLogonCredential)|vssadmin(?:\.exe)?\s+delete\s+shadows|wbadmin(?:\.exe)?\s+delete\s+catalog|bcdedit(?:\.exe)?\s+[^\r\n]*\brecoveryenabled\s+no|wevtutil(?:\.exe)?\s+cl\b|Clear-EventLog\b|netsh(?:\.exe)?\s+advfirewall\s+[^\r\n]*state\s+off\b)"), "HIGH", "Attempts Defender/shadow-copy/audit defense tamper"),
+    (re.compile(r"(?i)\b(?:amsiInitFailed|AmsiUtils|AmsiScanBuffer|Set-ExecutionPolicy\s+(?:Unrestricted|Bypass))\b"), "HIGH", "Attempts AMSI bypass or execution policy weakening"),
     (re.compile(r"(?i)(?:\bprocdump(?:64)?(?:\.exe)?\b[^\r\n]*\blsass\b|\brundll32(?:\.exe)?\b[^\r\n]*\bcomsvcs\.dll\b[^\r\n]*\bminidump\b|\bsekurlsa::|\bmimikatz\b|\bntdsutil(?:\.exe)?\s+[^\r\n]*\bifm\b|\breg(?:\.exe)?\s+save\s+hklm[\\/](?:sam|system|security)\b)"), "HIGH", "Attempts LSASS/SAM credential dumping"),
     (re.compile(r"(?i)(?:CommandLineEventConsumer|FilterToConsumerBinding|__EventFilter)"), "HIGH", "Installs WMI event-subscription persistence"),
-    (re.compile(r"(?i)(?:ms-appinstaller:|ms-msdt:)"), "HIGH", "Invokes untrusted Windows URI handler"),
+    (re.compile(r"(?i)(?:ms-appinstaller:|ms-msdt:|ms-cxh:|ms-cxh-full:|ms-officecmd:|search-ms:|powershell:|jscript:)"), "HIGH", "Invokes untrusted Windows URI handler"),
+    (re.compile(r"(?i)\b(?:netsh(?:\.exe)?\s+interface\s+portproxy\s+add\b|(?:nc|ncat|socat|chisel|plink)(?:\.exe)?\b[^\r\n]*(?:\s-[RLel]|\bEXEC:))"), "HIGH", "Invokes reverse-shell or tunneling listener command"),
+    (re.compile(r"(?i)\b(?:sc(?:\.exe)?\s+(?:create|config)\s+[^\r\n]*binpath=|net(?:\.exe)?\s+(?:user\b[^\r\n]*\/add|localgroup\s+administrators\b[^\r\n]*\/add))"), "HIGH", "Creates persistent local account or service binary"),
+    (re.compile(r"(?i)(?:169\.254\.169\.254|168\.63\.129\.16|192\.0\.0\.192|100\.100\.100\.200|fd00:ec2::254|metadata\.google\.internal|metadata\.azure\.internal|metadata\.tencentyun\.com)"), "HIGH", "Probes cloud instance metadata (IMDS) endpoint"),
     (re.compile(r"(?i)(?:[\\/]temp[\\/]|appdata[\\/]local[\\/]temp|users[\\/]public[\\/]|[\\/]programdata[\\/])"), "HIGH", "Executes binary from writable temp/public folder"),
     (re.compile(r"(?i)\.(?:bat|vbs|vbe|ps1|cmd|hta)\b"), "MEDIUM", "Runs script interpreter directly on startup"),
 )
@@ -73,11 +82,22 @@ def scan_startup_folders() -> List[Dict[str, str]]:
     ]
 
     for folder in folders:
-        if os.path.isdir(folder):
+        if (
+            os.path.isdir(folder)
+            and not is_symlink_or_reparse(folder)
+            and not has_symlink_or_reparse_ancestor(folder)
+        ):
             try:
                 for fname in os.listdir(folder):
                     fpath = os.path.join(folder, fname)
-                    if os.path.isfile(fpath):
+                    if is_symlink_or_reparse(fpath) or has_symlink_or_reparse_ancestor(fpath):
+                        continue
+                    try:
+                        st = os.lstat(fpath)
+                    except OSError:
+                        continue
+                    st_mode = getattr(st, "st_mode", 0)
+                    if not st_mode or stat_mod.S_ISREG(st_mode):
                         entries.append({
                             "folder": folder,
                             "filename": fname,
@@ -90,19 +110,22 @@ def scan_startup_folders() -> List[Dict[str, str]]:
     return entries
 
 
-_CARET_ESCAPE_RE = re.compile(r"\^([A-Za-z0-9_.:/\\-])")
+_CARET_ESCAPE_RE = re.compile(r"\^([A-Za-z0-9_.:/\\=-])")
 
 
 def _normalize_obfuscated_command(text: str) -> str:
-    """Strip CMD caret (^) and PowerShell backtick (`) obfuscation escapes safely."""
+    """Strip CMD caret (^), empty quotes (\"\"/''), and PowerShell backtick (`) obfuscation escapes safely."""
     if not text:
         return ""
     cleaned = _CARET_ESCAPE_RE.sub(r"\1", text)
-    return re.sub(r"`(?![nrt0`\"'abfv])([A-Za-z_])", r"\1", cleaned)
+    cleaned = re.sub(r"`(.)", r"\1", cleaned)
+    return cleaned.replace('""', "").replace("''", "")
 
 
 def _evaluate_command_risk(command_text: str) -> List[Tuple[str, str]]:
     """Return list of (severity, reason) findings matched in raw or deobfuscated startup command."""
+    if not isinstance(command_text, str) or not command_text:
+        return []
     normalized = _normalize_obfuscated_command(command_text)
     haystack = command_text if normalized == command_text else f"{command_text}\n{normalized}"
     matches: List[Tuple[str, str]] = []
@@ -171,8 +194,9 @@ def execute_autorun_persistence_guard(
                     "reason": "Executable script in startup folder",
                 })
 
+    has_override = registry_override is not None or startup_override is not None
     return {
-        "status": "success",
+        "status": "success" if (has_override or is_win) else "unsupported_platform",
         "platform": platform.system(),
         "registry_run_keys_count": len(safe_registry),
         "registry_entries": safe_registry,

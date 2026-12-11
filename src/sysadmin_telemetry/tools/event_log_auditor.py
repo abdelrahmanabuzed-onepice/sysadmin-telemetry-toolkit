@@ -8,34 +8,51 @@ import subprocess
 import sys
 from typing import Any, Dict, List, Optional
 
-from sysadmin_telemetry.tools._privacy import sanitize_command_string
+from sysadmin_telemetry.tools._privacy import has_control_chars, sanitize_command_string
 
 _HIGH_SIGNAL_SECURITY_IDS: Dict[str, str] = {
     "1102": "Security Audit Log Cleared (Event 1102)",
     "1100": "Event Logging Service Shut Down (Event 1100)",
     "104": "System Event Log Cleared (Event 104)",
     "1116": "Windows Defender Malware Detected (Event 1116)",
+    "1117": "Windows Defender Malware Action Taken or Failed (Event 1117)",
+    "1118": "Windows Defender Threat Remediation Failed (Event 1118)",
+    "1119": "Windows Defender Threat Remediation Critical Failure (Event 1119)",
     "5001": "Windows Defender Real-Time Protection Disabled (Event 5001)",
+    "5004": "Windows Defender Configuration Updated (Event 5004)",
     "5007": "Windows Defender Configuration Changed (Event 5007)",
+    "5010": "Windows Defender Antispyware Scanning Disabled (Event 5010)",
+    "5012": "Windows Defender Antivirus Scanning Disabled (Event 5012)",
+    "4648": "Logon Using Explicit Credentials (Event 4648)",
+    "4657": "Registry Value Modified Under Audited Path (Event 4657)",
+    "4697": "Service Installed in System Security Log (Event 4697)",
     "4698": "Scheduled Task Created (Event 4698)",
+    "4699": "Scheduled Task Deleted (Event 4699)",
+    "4702": "Scheduled Task Updated (Event 4702)",
     "4719": "System Audit Policy Changed (Event 4719)",
     "4720": "User Account Created (Event 4720)",
     "4722": "User Account Enabled (Event 4722)",
     "4724": "Attempt Made to Reset Account Password (Event 4724)",
+    "4726": "User Account Deleted (Event 4726)",
     "4728": "Member Added to Security-Enabled Global Group (Event 4728)",
     "4732": "Member Added to Security-Enabled Local Group (Event 4732)",
+    "4740": "User Account Locked Out (Event 4740)",
     "4756": "Member Added to Security-Enabled Universal Group (Event 4756)",
+    "7034": "Windows Service Terminated Unexpectedly (Event 7034)",
+    "7040": "Windows Service Start Type Changed (Event 7040)",
     "7045": "New Service Installed (Event 7045)",
 }
 
 
 def _validate_log_channel(log_name: str, max_events: int) -> str:
     """Validate event log channel name and count against option/control injection."""
-    clean = (log_name or "").strip()
-    if any(ch in (log_name or "") for ch in ("\r", "\n", "\x00")) or not clean or clean.startswith("/") or any(c.isspace() for c in clean):
+    if not isinstance(log_name, str) or has_control_chars(log_name):
+        raise ValueError("Log name contains forbidden control characters or non-string input.")
+    clean = log_name.strip()
+    if not clean or clean.startswith("/") or any(c.isspace() for c in clean):
         raise ValueError("Log name contains forbidden control characters, whitespace, or switch prefix.")
-    if isinstance(max_events, bool) or not isinstance(max_events, int) or max_events < 1:
-        raise ValueError("max_events must be >= 1.")
+    if isinstance(max_events, bool) or not isinstance(max_events, int) or max_events < 1 or max_events > 10000:
+        raise ValueError("max_events must be an integer between 1 and 10000.")
     return clean
 
 
@@ -85,6 +102,8 @@ def execute_event_log_auditor(
 ) -> Dict[str, Any]:
     """Audit Windows system or security event logs cleanly without fabricating simulated records."""
     clean_log = _validate_log_channel(log_name, max_events)
+    if filter_level is not None and (not isinstance(filter_level, str) or has_control_chars(filter_level)):
+        raise ValueError("filter_level must be a clean string without control characters.")
 
     is_win = platform.system().lower() == "windows"
     if events_override is not None:
@@ -118,11 +137,19 @@ def execute_event_log_auditor(
         elif lvl in ("error", "critical", "warning") or ev_id in _HIGH_SIGNAL_SECURITY_IDS:
             critical_events.append(ev)
 
+    events_available = events_override is not None or bool(events)
+    if events_override is not None or (is_win and event_source == "live_wevtutil"):
+        status = "success"
+    elif not is_win:
+        status = "unsupported_platform"
+    else:
+        status = "unavailable"
+
     return {
-        "status": "success",
+        "status": status,
         "event_source": event_source,
-        "events_available": bool(events),
-        "log_name": log_name,
+        "events_available": events_available,
+        "log_name": clean_log,
         "scanned_count": len(events),
         "critical_count": len(critical_events),
         "anti_forensics_count": len(anti_forensics_events),

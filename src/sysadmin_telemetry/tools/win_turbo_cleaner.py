@@ -2,21 +2,51 @@
 
 import argparse
 import os
-import shutil
 import sys
 import tempfile
 import time
 from typing import Any, Dict, List, Optional
 
-from sysadmin_telemetry.tools._privacy import sanitize_command_string
+from sysadmin_telemetry.tools._privacy import (
+    has_control_chars,
+    has_symlink_or_reparse_ancestor,
+    is_symlink_or_reparse,
+    sanitize_command_string,
+)
 
 
 def _is_reparse_or_symlink(entry: os.DirEntry, stat_info: os.stat_result) -> bool:
-    """Detect symlinks or Windows NTFS junctions without traversing them."""
+    """Detect symlinks or Windows NTFS junctions without misclassifying benign cloud-sync tags."""
     if entry.is_symlink():
         return True
     file_attrs = getattr(stat_info, "st_file_attributes", 0)
-    return bool(file_attrs & 0x400)
+    if file_attrs & 0x400:
+        tag = getattr(stat_info, "st_reparse_tag", 0)
+        return tag in (0, 0xA0000003, 0xA000000C)
+    return False
+
+
+def _remove_tree_no_reparse(dir_path: str) -> None:
+    """Recursively delete a directory tree while never descending into nested symlinks or NTFS junctions."""
+    try:
+        with os.scandir(dir_path) as sub_entries:
+            for child in sub_entries:
+                try:
+                    c_stat = child.stat(follow_symlinks=False)
+                    if _is_reparse_or_symlink(child, c_stat):
+                        if child.is_dir(follow_symlinks=False):
+                            os.rmdir(child.path)
+                        else:
+                            os.unlink(child.path)
+                    elif child.is_dir(follow_symlinks=False):
+                        _remove_tree_no_reparse(child.path)
+                    else:
+                        os.unlink(child.path)
+                except OSError:
+                    continue
+        os.rmdir(dir_path)
+    except OSError:
+        pass
 
 
 def execute_win_turbo_cleaner(
@@ -25,12 +55,23 @@ def execute_win_turbo_cleaner(
     older_than_days: int = 0,
 ) -> Dict[str, Any]:
     """Scan and clean temporary and cache directories, reporting reclaimed storage."""
-    if older_than_days < 0:
-        raise ValueError("older_than_days must be >= 0.")
+    if isinstance(older_than_days, bool) or not isinstance(older_than_days, int) or older_than_days < 0:
+        raise ValueError("older_than_days must be a non-negative integer.")
 
+    skipped_items: List[Dict[str, str]] = []
     target_paths: List[str] = []
-    if paths:
-        target_paths = [os.path.abspath(p) for p in paths if os.path.isdir(p)]
+    if paths is not None:
+        if not isinstance(paths, (list, tuple, set)):
+            raise ValueError("paths must be a sequence of directory path strings.")
+        for p in paths:
+            if has_control_chars(p) or not str(p).strip():
+                raise ValueError("Invalid empty or control-character cleaner target path.")
+            abs_p = os.path.abspath(p)
+            if is_symlink_or_reparse(abs_p) or has_symlink_or_reparse_ancestor(abs_p):
+                skipped_items.append({"path": sanitize_command_string(abs_p), "reason": "symlink_or_reparse_root"})
+                continue
+            if os.path.isdir(abs_p):
+                target_paths.append(abs_p)
     else:
         # Default standard temporary directories
         candidates = [
@@ -38,12 +79,19 @@ def execute_win_turbo_cleaner(
             os.path.expandvars(r"%LOCALAPPDATA%\Temp"),
             os.path.expandvars(r"%WINDIR%\Temp"),
         ]
-        target_paths = list({os.path.abspath(c) for c in candidates if os.path.isdir(c)})
+        for c in candidates:
+            abs_c = os.path.abspath(c)
+            if (
+                os.path.isdir(abs_c)
+                and not is_symlink_or_reparse(abs_c)
+                and not has_symlink_or_reparse_ancestor(abs_c)
+                and abs_c not in target_paths
+            ):
+                target_paths.append(abs_c)
 
     total_scanned_files = 0
     total_reclaimed_bytes = 0
     deleted_items: List[str] = []
-    skipped_items: List[Dict[str, str]] = []
     cutoff_ts = time.time() - (older_than_days * 86400) if older_than_days > 0 else None
 
     for base_dir in target_paths:
@@ -55,7 +103,7 @@ def execute_win_turbo_cleaner(
                     try:
                         stat = entry.stat(follow_symlinks=False)
                         if cutoff_ts is not None and stat.st_mtime > cutoff_ts:
-                            skipped_items.append({"path": entry_path, "reason": "newer_than_cutoff"})
+                            skipped_items.append({"path": sanitize_command_string(entry_path), "reason": "newer_than_cutoff"})
                             continue
                         entry_size = stat.st_size
                         is_link = _is_reparse_or_symlink(entry, stat)
@@ -68,7 +116,7 @@ def execute_win_turbo_cleaner(
                             elif entry.is_file(follow_symlinks=False):
                                 os.remove(entry_path)
                             elif entry.is_dir(follow_symlinks=False):
-                                shutil.rmtree(entry_path, ignore_errors=True)
+                                _remove_tree_no_reparse(entry_path)
                         total_reclaimed_bytes += entry_size
                         deleted_items.append(sanitize_command_string(entry_path))
                     except (PermissionError, OSError) as exc:
@@ -132,7 +180,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Storage Reclaimed: {result['reclaimed_mb']} MB ({result['actioned_items_count']} items)")
         return 0
     except Exception as exc:
-        sys.stderr.write(f"Cleaner error: {exc}\n")
+        sys.stderr.write(f"Cleaner error: {sanitize_command_string(str(exc))}\n")
         return 1
 
 
