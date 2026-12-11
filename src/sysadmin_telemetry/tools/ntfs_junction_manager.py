@@ -83,27 +83,32 @@ def list_junctions_in_directory(root_dir: str) -> List[Dict[str, str]]:
         with os.scandir(abs_root) as entries:
             for entry in entries:
                 try:
-                    if entry.is_dir(follow_symlinks=False):
+                    is_junction = False
+                    # A directory symlink is a link on every platform, and
+                    # is_dir(follow_symlinks=False) is False for it, so the link check has
+                    # to come first or the entry is skipped entirely.
+                    if entry.is_symlink():
+                        # Follow the link: only links that resolve to a directory are
+                        # junctions/directory symlinks. A file symlink is not one.
+                        is_junction = entry.is_dir()
+                    elif entry.is_dir(follow_symlinks=False):
                         stat_info = entry.stat(follow_symlinks=False)
                         # Check reparse point flag on Windows if available (st_file_attributes)
-                        is_junction = False
                         if hasattr(stat_info, "st_file_attributes") and (stat_info.st_file_attributes & 0x400):
                             reparse_tag = getattr(stat_info, "st_reparse_tag", 0)
                             is_junction = reparse_tag in (0, 0xA0000003, 0xA000000C)
-                        elif entry.is_symlink():
-                            is_junction = True
 
-                        if is_junction:
-                            target = ""
-                            try:
-                                target = os.readlink(entry.path)
-                            except OSError:
-                                pass
-                            results.append({
-                                "name": entry.name,
-                                "path": sanitize_command_string(entry.path),
-                                "target": sanitize_command_string(target),
-                            })
+                    if is_junction:
+                        target = ""
+                        try:
+                            target = os.readlink(entry.path)
+                        except OSError:
+                            pass
+                        results.append({
+                            "name": entry.name,
+                            "path": sanitize_command_string(entry.path),
+                            "target": sanitize_command_string(target),
+                        })
                 except (OSError, PermissionError):
                     continue
     except (OSError, PermissionError):
