@@ -5,7 +5,7 @@ import os
 import sys
 import tempfile
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from sysadmin_telemetry.tools._privacy import (
     has_control_chars,
@@ -26,27 +26,76 @@ def _is_reparse_or_symlink(entry: os.DirEntry, stat_info: os.stat_result) -> boo
     return False
 
 
-def _remove_tree_no_reparse(dir_path: str) -> None:
-    """Recursively delete a directory tree while never descending into nested symlinks or NTFS junctions."""
+def _clean_tree_no_reparse(
+    dir_path: str,
+    *,
+    dry_run: bool,
+    cutoff_ts: Optional[float],
+    skipped_items: List[Dict[str, str]],
+) -> Tuple[int, bool, bool]:
+    """Clean or preview eligible items inside *dir_path* without crossing reparse points.
+
+    Returns (reclaimed_bytes, actioned_any, kept_any).
+    """
+    reclaimed = 0
+    actioned_any = False
+    kept_any = False
     try:
         with os.scandir(dir_path) as sub_entries:
-            for child in sub_entries:
-                try:
-                    c_stat = child.stat(follow_symlinks=False)
-                    if _is_reparse_or_symlink(child, c_stat):
-                        if child.is_dir(follow_symlinks=False):
-                            os.rmdir(child.path)
-                        else:
-                            os.unlink(child.path)
-                    elif child.is_dir(follow_symlinks=False):
-                        _remove_tree_no_reparse(child.path)
+            entries = list(sub_entries)
+    except OSError as exc:
+        skipped_items.append({"path": sanitize_command_string(dir_path), "reason": sanitize_command_string(str(exc))})
+        return 0, False, True
+
+    for child in entries:
+        try:
+            c_stat = child.stat(follow_symlinks=False)
+            is_link = _is_reparse_or_symlink(child, c_stat)
+            if is_link:
+                if not dry_run:
+                    if child.is_dir(follow_symlinks=False):
+                        os.rmdir(child.path)
                     else:
                         os.unlink(child.path)
-                except OSError:
+                actioned_any = True
+            elif child.is_dir(follow_symlinks=False):
+                sub_b, sub_act, sub_kept = _clean_tree_no_reparse(
+                    child.path, dry_run=dry_run, cutoff_ts=cutoff_ts, skipped_items=skipped_items
+                )
+                reclaimed += sub_b
+                actioned_any = actioned_any or sub_act
+                if sub_kept:
+                    kept_any = True
+            else:
+                if cutoff_ts is not None and c_stat.st_mtime > cutoff_ts:
+                    skipped_items.append({"path": sanitize_command_string(child.path), "reason": "newer_than_cutoff"})
+                    kept_any = True
                     continue
-        os.rmdir(dir_path)
-    except OSError:
-        pass
+                if not dry_run:
+                    os.unlink(child.path)
+                reclaimed += c_stat.st_size
+                actioned_any = True
+        except OSError as exc:
+            kept_any = True
+            skipped_items.append({"path": sanitize_command_string(child.path), "reason": sanitize_command_string(str(exc))})
+            continue
+
+    if not kept_any:
+        if not dry_run:
+            try:
+                os.rmdir(dir_path)
+                actioned_any = True
+            except OSError as exc:
+                kept_any = True
+                skipped_items.append({"path": sanitize_command_string(dir_path), "reason": sanitize_command_string(str(exc))})
+        else:
+            actioned_any = True
+    return reclaimed, actioned_any, kept_any
+
+
+def _remove_tree_no_reparse(dir_path: str) -> None:
+    """Recursively delete a directory tree while never descending into nested symlinks or NTFS junctions."""
+    _clean_tree_no_reparse(dir_path, dry_run=False, cutoff_ts=None, skipped_items=[])
 
 
 def execute_win_turbo_cleaner(
@@ -105,20 +154,29 @@ def execute_win_turbo_cleaner(
                         if cutoff_ts is not None and stat.st_mtime > cutoff_ts:
                             skipped_items.append({"path": sanitize_command_string(entry_path), "reason": "newer_than_cutoff"})
                             continue
-                        entry_size = stat.st_size
                         is_link = _is_reparse_or_symlink(entry, stat)
-                        if not dry_run:
-                            if is_link:
+                        if is_link:
+                            if not dry_run:
                                 if entry.is_dir(follow_symlinks=False):
                                     os.rmdir(entry_path)
                                 else:
                                     os.unlink(entry_path)
-                            elif entry.is_file(follow_symlinks=False):
+                            deleted_items.append(sanitize_command_string(entry_path))
+                        elif entry.is_file(follow_symlinks=False):
+                            if not dry_run:
                                 os.remove(entry_path)
-                            elif entry.is_dir(follow_symlinks=False):
-                                _remove_tree_no_reparse(entry_path)
-                        total_reclaimed_bytes += entry_size
-                        deleted_items.append(sanitize_command_string(entry_path))
+                            total_reclaimed_bytes += stat.st_size
+                            deleted_items.append(sanitize_command_string(entry_path))
+                        elif entry.is_dir(follow_symlinks=False):
+                            sub_b, sub_act, _ = _clean_tree_no_reparse(
+                                entry_path,
+                                dry_run=dry_run,
+                                cutoff_ts=cutoff_ts,
+                                skipped_items=skipped_items,
+                            )
+                            total_reclaimed_bytes += sub_b
+                            if sub_act:
+                                deleted_items.append(sanitize_command_string(entry_path))
                     except (PermissionError, OSError) as exc:
                         skipped_items.append({"path": sanitize_command_string(entry_path), "reason": sanitize_command_string(str(exc))})
         except (PermissionError, OSError) as exc:

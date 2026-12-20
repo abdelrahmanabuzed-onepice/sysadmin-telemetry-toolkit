@@ -1484,10 +1484,29 @@ def test_non_windows_telemetry_tools_never_fabricate_success(monkeypatch, capsys
     assert watchdog_main([]) == 2
 
 
+def test_win_turbo_cleaner_preserves_nested_fresh_files_and_counts_bytes(tmp_path) -> None:
+    """Verify cleaner defaults to dry_run=True, protects fresh nested files, and counts reclaimed bytes."""
+    import os
+    import time
 
+    aged_dir = tmp_path / "aged_cache"
+    aged_dir.mkdir()
+    fresh_nested = aged_dir / "fresh_session.txt"
+    old_nested = aged_dir / "old_dump.tmp"
+    fresh_nested.write_text("active", encoding="utf-8")
+    old_nested.write_bytes(b"z" * 4096)
+    old_ts = time.time() - (10 * 86400)
+    os.utime(old_nested, (old_ts, old_ts))
+    os.utime(aged_dir, (old_ts, old_ts))
 
+    preview = execute_win_turbo_cleaner(paths=[str(tmp_path)])
+    assert preview["dry_run"] is True
+    assert old_nested.exists() and fresh_nested.exists()
 
-
-
+    active = execute_win_turbo_cleaner(dry_run=False, paths=[str(tmp_path)], older_than_days=5)
+    assert active["dry_run"] is False
+    assert not old_nested.exists()
+    assert fresh_nested.exists()
+    assert active["reclaimed_bytes"] >= 4096
 
 

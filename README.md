@@ -1,3 +1,14 @@
+> [!IMPORTANT]
+> **Archived / Consolidated Repository**
+>
+> This repository has been **archived and consolidated** as part of the 2026 portfolio cleanup and is no longer actively maintained.
+>
+> **Truthful Scope:** Legacy **10-tool Windows-focused pure-stdlib Python CLI** (`sysadmin-cli`) covering service checks, disk duplicate scanning, temp cleanup (dry-run by default), process/event-log/autorun/scheduled-task inspection, environment diagnostics, and NTFS junctions.
+>
+> **Replaced By Active, Maintained Repositories:**
+> - [`PCMan`](https://github.com/abdelrahmanabuzed-onepice/PCMan) — https://github.com/abdelrahmanabuzed-onepice/PCMan
+> - [`windows-forensics-toolkit`](https://github.com/abdelrahmanabuzed-onepice/windows-forensics-toolkit) — https://github.com/abdelrahmanabuzed-onepice/windows-forensics-toolkit
+
 # Sysadmin Telemetry Toolkit
 
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776ab)](https://www.python.org/)
